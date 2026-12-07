@@ -44,23 +44,23 @@ class TypeEntry:
 
 
 _TYPE_DECL_RE = re.compile(
-    r"^(?:public|internal|private|protected)\s+"
+    r"^(?:(?:public|internal|private|protected)\s+)+"
     r"(?:(?:sealed|abstract|static|readonly|ref)\s+)*"
     r"(class|struct|enum|interface)\s+"
     r"([A-Za-z_][A-Za-z0-9_.`<>]*)"
 )
 _FIELD_RE = re.compile(
-    r"^\s*(?:public|private|protected|internal)\s+"
-    r"(?!static\s)(?!const\s).+?\s+([A-Za-z_<][A-Za-z0-9_<>]*)\s*;\s*//\s*0x([0-9A-Fa-f]+)"
+    r"^\s*(?:(?:public|private|protected|internal)\s+)+"
+    r"(?!.*\b(?:static|const)\b).+?\s+(@?[A-Za-z_<][A-Za-z0-9_<>]*)\s*;\s*//\s*0x([0-9A-Fa-f]+)"
 )
 _ENUM_VAL_RE = re.compile(
     r"^\s*public\s+const\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(-?\d+)\s*;"
 )
 _RVA_RE = re.compile(r"//\s*RVA:\s*0x([0-9A-Fa-f]+)")
 _METHOD_RE = re.compile(
-    r"^\s*(?:public|private|protected|internal)\s+"
-    r"(?:(?:static|override|virtual|abstract|extern|sealed|new|unsafe|readonly)\s+)*"
-    r"(?:ref\s+)?\S+\s+([A-Za-z_.][A-Za-z0-9_.]*)\s*\(([^)]*)\)"
+    r"^\s*(?:(?:public|private|protected|internal)\s+)+"
+    r"(?:(?:static|override|virtual|abstract|extern|sealed|new|unsafe|readonly|async)\s+)*"
+    r"(?:ref\s+(?:readonly\s+)?)?.+?\s+([A-Za-z_.<][A-Za-z0-9_.<>]*)\s*\(([^)]*)\)"
 )
 
 
@@ -92,6 +92,7 @@ def parse_dump_targets(
         return {}
 
     wanted_names = {name for _, name in target_types}
+    has_wildcard_ns = any(ns == "" for ns, _ in target_types)
     results: Dict[Tuple[str, str], TypeEntry] = {}
 
     current_ns = ""
@@ -112,6 +113,8 @@ def parse_dump_targets(
                     active_entry = None
                     active_key = None
                     pending_rva = None
+                    if not has_wildcard_ns and len(results) == len(target_types):
+                        break
                     continue
 
                 if active_entry.kind == "enum":
@@ -156,10 +159,14 @@ def parse_dump_targets(
 
             # Not inside an active type — fast pre-check before regex
             if (
-                "class " in line
-                or "struct " in line
-                or "enum " in line
-                or "interface " in line
+                line
+                and line[0] in ("p", "i")
+                and (
+                    "class " in line
+                    or "struct " in line
+                    or "enum " in line
+                    or "interface " in line
+                )
             ):
                 tm = _TYPE_DECL_RE.match(line)
                 if not tm:
@@ -186,7 +193,8 @@ def find_method_in_type(
     param_substr: Optional[str] = None,
 ) -> Optional[MethodEntry]:
     for m in entry.methods:
-        if m.name != method_name:
+        m_name = m.name.split("<", 1)[0] if "<" not in method_name else m.name
+        if m_name != method_name:
             continue
         if arg_count >= 0 and m.arg_count != arg_count:
             continue

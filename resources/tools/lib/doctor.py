@@ -1,4 +1,4 @@
-#!/usr/bin/env pyhton3
+#!/usr/bin/env python3
 #
 #  Copyright 2026 - RiiK
 #
@@ -29,7 +29,7 @@ import dump_parser
 from .console import err, header, info, ok, section, warn
 from .game_env import (
     check_il2cpp_exports,
-    compute_sha256,
+    compute_sha256_bytes,
     extract_exe_version,
     extract_steam_build_id,
     find_project_root,
@@ -45,6 +45,7 @@ from .registry import (
     TRACKED_METHODS,
 )
 from .source_sync import (
+    diff_cpp_enum,
     find_used_signatures,
     load_tracked_dump,
     parse_cpp_enum,
@@ -81,7 +82,12 @@ def run_doctor(args: argparse.Namespace) -> int:
     # 1. Toolchain
     if not as_json:
         section("1. Toolchain & Environment")
-    for tool in ("cmake", "ninja", "x86_64-w64-mingw32-g++", "objdump"):
+    for tool in (
+        "cmake",
+        "x86_64-w64-mingw32-gcc",
+        "x86_64-w64-mingw32-g++",
+        "x86_64-w64-mingw32-windres",
+    ):
         path = shutil.which(tool)
         report["toolchain"][tool] = path or None
         if path:
@@ -90,6 +96,20 @@ def run_doctor(args: argparse.Namespace) -> int:
         else:
             if not as_json:
                 err(f"{tool:24s} -> MISSING")
+            issues += 1
+
+    for label, candidates in (
+        ("ninja/make", ("ninja", "make")),
+        ("objdump", ("objdump", "x86_64-w64-mingw32-objdump")),
+    ):
+        path = next((shutil.which(c) for c in candidates if shutil.which(c)), None)
+        report["toolchain"][label] = path
+        if path:
+            if not as_json:
+                ok(f"{label:24s} -> {path}")
+        else:
+            if not as_json:
+                err(f"{label:24s} -> MISSING")
             issues += 1
 
     dumper_env = os.environ.get("PG2_DUMPER_CMD", "")
@@ -161,16 +181,16 @@ def run_doctor(args: argparse.Namespace) -> int:
     # 3. config.json metadata drift
     if not as_json:
         section("3. config.json Metadata")
+    pe_bytes = asm_path.read_bytes() if asm_path.is_file() else None
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     live_ver = extract_exe_version(exe_path)
-    live_bid = extract_steam_build_id(manifest)
-    live_sha = compute_sha256(asm_path) if asm_path.is_file() else ""
+    live_bid = extract_steam_build_id(manifest) if manifest else ""
+    live_sha = compute_sha256_bytes(pe_bytes) if pe_bytes is not None else ""
 
-    for key, live in [
-        ("version", live_ver),
-        ("steam-build-id", live_bid),
-        ("assembly_sha256", live_sha),
-    ]:
+    checks = [("version", live_ver), ("assembly_sha256", live_sha)]
+    if manifest is not None:
+        checks.insert(1, ("steam-build-id", live_bid))
+    for key, live in checks:
         cur = cfg.get(key, "")
         in_sync = cur == live
         report["config_metadata"][key] = {
@@ -189,8 +209,8 @@ def run_doctor(args: argparse.Namespace) -> int:
     # 4. IL2CPP Exports
     if not as_json:
         section("4. GameAssembly.dll IL2CPP Exports")
-    if asm_path.is_file():
-        present, missing = check_il2cpp_exports(asm_path)
+    if pe_bytes is not None:
+        present, missing = check_il2cpp_exports(asm_path, pe_bytes=pe_bytes)
         report["il2cpp_exports"] = {
             "present": len(present),
             "total": len(REQUIRED_IL2CPP_EXPORTS),
@@ -209,12 +229,35 @@ def run_doctor(args: argparse.Namespace) -> int:
     # 5. Tier 1 AOB Signatures
     if not as_json:
         section("5. Tier 1 AOB Signatures")
-    _, header_offs, header_rvas, header_sigs = parse_offsets_h(offsets_h)
+    fields_map, header_offs, header_rvas, header_sigs = parse_offsets_h(offsets_h)
     used_sigs = find_used_signatures(root / "src", list(header_sigs.keys()))
-    pe_bytes = asm_path.read_bytes()
-    _, exec_sections = aob_gen.get_pe_image_base_and_exec_sections(pe_bytes)
+    cfg_sigs = set((cfg.get("signatures") or {}).keys())
+    hdr_sigs = set(header_sigs.keys())
+    if cfg_sigs != hdr_sigs:
+        missing_in_cfg = sorted(hdr_sigs - cfg_sigs)
+        extra_in_cfg = sorted(cfg_sigs - hdr_sigs)
+        if not as_json:
+            warn(
+                f"config.json <-> offsets.h signature parity drift: missing={missing_in_cfg}, extra={extra_in_cfg}"
+            )
+        warnings += 1
+    for fkey, fval in fields_map.items():
+        if fkey in TRACKED_FIELDS and TRACKED_FIELDS[fkey][2] != fval:
+            if not as_json:
+                warn(
+                    f"fields::{fkey} ({fval!r}) != registry.py ({TRACKED_FIELDS[fkey][2]!r})"
+                )
+            warnings += 1
+
+    if pe_bytes is not None:
+        _, exec_sections = aob_gen.get_pe_image_base_and_exec_sections(pe_bytes)
+        del pe_bytes
+    else:
+        exec_sections = []
 
     for name, pat in header_sigs.items():
+        if not exec_sections:
+            continue
         hits = aob_gen.scan_pattern(exec_sections, pat, max_hits=3)
         is_used = name in used_sigs
         used_tag = "used" if is_used else "DORMANT"
@@ -341,13 +384,10 @@ def run_doctor(args: argparse.Namespace) -> int:
                 issues += 1
                 continue
             cpp_vals = parse_cpp_enum(root / rel_src, cpp_enum)
-            mismatched = [
-                {"name": k, "cpp": v, "dump": t.enum_values[k]}
-                for k, v in cpp_vals.items()
-                if k in t.enum_values and t.enum_values[k] != v
-            ]
-            extra_in_cpp = [k for k in cpp_vals if k not in t.enum_values]
-            new_in_dump = [k for k in t.enum_values if k not in cpp_vals]
+            mismatched, extra_in_cpp, new_in_dump_pairs = diff_cpp_enum(
+                cpp_vals, t.enum_values
+            )
+            new_in_dump = [k for k, _ in new_in_dump_pairs]
             if mismatched:
                 report["enums"][cpp_enum] = {
                     "status": "mismatch",

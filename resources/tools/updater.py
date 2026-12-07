@@ -49,6 +49,41 @@ def run_gen_aob(args: argparse.Namespace) -> int:
         Path(args.dump_file) if args.dump_file else (root / "resources/dumped/dump.cs")
     )
 
+    target = args.target.strip()
+    if re.fullmatch(r"0x[0-9A-Fa-f]+", target):
+        rva = int(target, 16)
+        label = target
+    elif "::" in target:
+        cls_part, method_name = target.split("::", 1)
+        if not cls_part or not method_name:
+            err("Target must be Class::Method or Namespace.Class::Method.")
+            return 1
+        if "." in cls_part:
+            ns_name, cls_name = cls_part.rsplit(".", 1)
+        else:
+            ns_name, cls_name = "", cls_part
+        if not dump_path.is_file():
+            err(f"dump.cs required for symbol lookup, not found at {dump_path}")
+            return 1
+        parsed = dump_parser.parse_dump_targets(dump_path, {(ns_name, cls_name)})
+        t = parsed.get((ns_name, cls_name))
+        if not t:
+            err(f"Class '{cls_part}' not found in {dump_path}")
+            return 1
+        me = dump_parser.find_method_in_type(
+            t, method_name, args.arg_count, args.param_filter
+        )
+        if not me:
+            err(f"Method '{cls_part}::{method_name}' not found in {dump_path}")
+            return 1
+        rva = me.rva
+        label = f"{cls_part}::{method_name} (0x{rva:X})"
+    else:
+        err(
+            "Target must be a hex RVA (e.g. 0x1223510) or Class::Method (e.g. PlayerVisuals::Present)."
+        )
+        return 1
+
     try:
         game_dir, _ = locate_game(args.game_dir)
     except FileNotFoundError as exc:
@@ -56,36 +91,12 @@ def run_gen_aob(args: argparse.Namespace) -> int:
         return 1
 
     asm_path = game_dir / GAME_ASSEMBLY_NAME
+    if not asm_path.is_file():
+        err(f"{GAME_ASSEMBLY_NAME} not found at {asm_path}")
+        return 1
     pe_bytes = asm_path.read_bytes()
     image_base, exec_sections = aob_gen.get_pe_image_base_and_exec_sections(pe_bytes)
-
-    target = args.target.strip()
-    if re.fullmatch(r"0x[0-9A-Fa-f]+", target):
-        rva = int(target, 16)
-        label = target
-    elif "::" in target:
-        cls_name, method_name = target.split("::", 1)
-        if not dump_path.is_file():
-            err(f"dump.cs required for symbol lookup, not found at {dump_path}")
-            return 1
-        parsed = dump_parser.parse_dump_targets(dump_path, {("", cls_name)})
-        t = parsed.get(("", cls_name))
-        if not t:
-            err(f"Class '{cls_name}' not found in {dump_path}")
-            return 1
-        me = dump_parser.find_method_in_type(
-            t, method_name, args.arg_count, args.param_filter
-        )
-        if not me:
-            err(f"Method '{cls_name}::{method_name}' not found in {dump_path}")
-            return 1
-        rva = me.rva
-        label = f"{cls_name}::{method_name} (0x{rva:X})"
-    else:
-        err(
-            "Target must be a hex RVA (e.g. 0x1223510) or Class::Method (e.g. PlayerVisuals::Present)."
-        )
-        return 1
+    del pe_bytes
 
     info(f"Generating unique AOB for {label}...")
     pat, count = aob_gen.generate_unique_aob(
@@ -103,38 +114,48 @@ def run_gen_aob(args: argparse.Namespace) -> int:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="PG2-Cheetos Project Updater, Auto-Healer, Doctor & AOB Generator."
-    )
-    parser.add_argument(
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
         "--game-dir", help="Override Pixel Gun 2 installation directory."
     )
-    parser.add_argument("--dump-file", help="Override path to IL2CPP dump.cs.")
+    common.add_argument("--dump-file", help="Override path to IL2CPP dump.cs.")
 
+    sync_build_opts = argparse.ArgumentParser(add_help=False)
+    sync_build_opts.add_argument(
+        "--check", action="store_true", help="Dry-run without editing files."
+    )
+    sync_build_opts.add_argument(
+        "--build", action="store_true", help="Run ./scripts/build after sync."
+    )
+    sync_build_opts.add_argument(
+        "--debug", action="store_true", help="Build in Debug mode (with --build)."
+    )
+    sync_build_opts.add_argument(
+        "--no-injector", action="store_true", help="Skip injector build (with --build)."
+    )
+
+    parser = argparse.ArgumentParser(
+        parents=[common],
+        description="PG2-Cheetos Project Updater, Auto-Healer, Doctor & AOB Generator.",
+    )
     sub = parser.add_subparsers(dest="command")
 
     p_sync = sub.add_parser(
-        "sync", help="Sync config.json metadata & verify Tier 1 AOBs (default)."
-    )
-    p_sync.add_argument(
-        "--check", action="store_true", help="Dry-run without editing files."
+        "sync",
+        parents=[common, sync_build_opts],
+        help="Sync config.json metadata & verify Tier 1 AOBs (default).",
     )
     p_sync.add_argument(
         "--sync-offsets",
         action="store_true",
         help="Sync shifted RVAs & offsets into offsets.h.",
     )
-    p_sync.add_argument(
-        "--build", action="store_true", help="Run ./resources/scripts/build after sync."
-    )
-    p_sync.add_argument(
-        "--debug", action="store_true", help="Build in Debug mode (with --build)."
-    )
-    p_sync.add_argument(
-        "--no-injector", action="store_true", help="Skip injector build (with --build)."
-    )
 
-    p_doc = sub.add_parser("doctor", help="Full 9-point read-only health check.")
+    p_doc = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="Full 9-point read-only health check.",
+    )
     p_doc.add_argument(
         "--json",
         action="store_true",
@@ -143,6 +164,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     p_heal = sub.add_parser(
         "autoheal",
+        parents=[common, sync_build_opts],
         help="Full post-patch recovery: dump, sync config.json, regenerate broken AOBs, sync offsets.h, optional build.",
     )
     p_heal.add_argument(
@@ -153,23 +175,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_heal.add_argument(
         "--dumper-cmd", help="Dumper command template (or set PG2_DUMPER_CMD)."
     )
-    p_heal.add_argument(
-        "--check", action="store_true", help="Dry-run without editing files."
-    )
-    p_heal.add_argument(
-        "--build",
-        action="store_true",
-        help="Run ./resources/scripts/build after healing.",
-    )
-    p_heal.add_argument(
-        "--debug", action="store_true", help="Build in Debug mode (with --build)."
-    )
-    p_heal.add_argument(
-        "--no-injector", action="store_true", help="Skip injector build (with --build)."
-    )
 
     p_aob = sub.add_parser(
         "gen-aob",
+        parents=[common],
         help="Generate & verify a unique Tier 1 AOB for an RVA or Class::Method.",
     )
     p_aob.add_argument(

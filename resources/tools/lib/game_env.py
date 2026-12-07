@@ -20,8 +20,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
+import struct
 from typing import List, Optional, Tuple
 
 from .registry import REQUIRED_IL2CPP_EXPORTS, STEAM_APP_ID
@@ -128,32 +127,83 @@ def extract_exe_version(exe_path: Path) -> str:
             chars.append(ch)
             pos += 2
         val = b"".join(chars).decode("utf-16le", errors="ignore").strip().lstrip("vV")
-        if val:
+        if val and re.fullmatch(r"\d+(?:\.\d+)*", val):
             return val
     return ""
 
 
-def compute_sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+def compute_sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
-def check_il2cpp_exports(dll_path: Path) -> Tuple[List[str], List[str]]:
-    """Returns (present_exports, missing_exports)."""
-    objdump = shutil.which("objdump") or shutil.which("x86_64-w64-mingw32-objdump")
-    if not objdump:
+def check_il2cpp_exports(
+    dll_path: Path, pe_bytes: Optional[bytes] = None
+) -> Tuple[List[str], List[str]]:
+    """Returns (present_exports, missing_exports) by parsing the PE Export Directory."""
+    data = pe_bytes if pe_bytes is not None else dll_path.read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
         return [], list(REQUIRED_IL2CPP_EXPORTS)
-    out = subprocess.check_output(
-        [objdump, "-p", str(dll_path)], text=True, stderr=subprocess.DEVNULL
-    )
-    lines = out.splitlines()
-    present, missing = [], []
-    for sym in REQUIRED_IL2CPP_EXPORTS:
-        if any(line.strip().endswith(f" {sym}") for line in lines):
-            present.append(sym)
-        else:
-            missing.append(sym)
+
+    e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
+    if e_lfanew + 24 > len(data) or data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+        return [], list(REQUIRED_IL2CPP_EXPORTS)
+
+    num_sections = struct.unpack_from("<H", data, e_lfanew + 6)[0]
+    opt_hdr_size = struct.unpack_from("<H", data, e_lfanew + 20)[0]
+    opt_off = e_lfanew + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    dd_off = opt_off + (112 if magic == 0x20B else 96)
+    if dd_off + 8 > len(data):
+        return [], list(REQUIRED_IL2CPP_EXPORTS)
+
+    export_rva, _ = struct.unpack_from("<II", data, dd_off)
+    if export_rva == 0:
+        return [], list(REQUIRED_IL2CPP_EXPORTS)
+
+    sec_off = opt_off + opt_hdr_size
+    sections: List[Tuple[int, int, int]] = []
+    for i in range(num_sections):
+        off = sec_off + i * 40
+        if off + 40 > len(data):
+            break
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_off(rva: int) -> Optional[int]:
+        for vaddr, span, rptr in sections:
+            if vaddr <= rva < vaddr + span:
+                return rptr + (rva - vaddr)
+        return None
+
+    export_off = rva_to_off(export_rva)
+    if export_off is None or export_off + 36 > len(data):
+        return [], list(REQUIRED_IL2CPP_EXPORTS)
+
+    num_names = struct.unpack_from("<I", data, export_off + 24)[0]
+    names_rva = struct.unpack_from("<I", data, export_off + 32)[0]
+    names_off = rva_to_off(names_rva)
+    if names_off is None:
+        return [], list(REQUIRED_IL2CPP_EXPORTS)
+
+    required = set(REQUIRED_IL2CPP_EXPORTS)
+    found = set()
+    for i in range(num_names):
+        entry_off = names_off + i * 4
+        if entry_off + 4 > len(data):
+            break
+        name_rva = struct.unpack_from("<I", data, entry_off)[0]
+        name_off = rva_to_off(name_rva)
+        if name_off is None:
+            continue
+        end = data.find(b"\x00", name_off)
+        if end == -1:
+            continue
+        sym = data[name_off:end].decode("ascii", errors="ignore")
+        if sym in required:
+            found.add(sym)
+            if len(found) == len(required):
+                break
+
+    present = [s for s in REQUIRED_IL2CPP_EXPORTS if s in found]
+    missing = [s for s in REQUIRED_IL2CPP_EXPORTS if s not in found]
     return present, missing

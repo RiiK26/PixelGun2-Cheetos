@@ -29,7 +29,7 @@ import dump_parser
 
 from .console import err, header, info, ok, warn
 from .game_env import (
-    compute_sha256,
+    compute_sha256_bytes,
     extract_exe_version,
     extract_steam_build_id,
     find_project_root,
@@ -45,6 +45,7 @@ from .registry import (
 )
 from .source_sync import (
     append_enum_members,
+    diff_cpp_enum,
     find_used_signatures,
     load_tracked_dump,
     parse_cpp_enum,
@@ -57,18 +58,34 @@ def _run_dumper(dumper_cmd: str, game_dir: Path, dump_dir: Path) -> bool:
     asm = game_dir / GAME_ASSEMBLY_NAME
     meta = game_dir / METADATA_REL_PATH
     dump_dir.mkdir(parents=True, exist_ok=True)
-    formatted = dumper_cmd.format(
-        game_dir=str(game_dir),
-        assembly=str(asm),
-        metadata=str(meta),
-        out_dir=str(dump_dir),
-    )
-    info(f"Running IL2CPP dumper: {formatted}")
-    return subprocess.run(shlex.split(formatted)).returncode == 0
+    subs = {
+        "{game_dir}": str(game_dir),
+        "{assembly}": str(asm),
+        "{metadata}": str(meta),
+        "{out_dir}": str(dump_dir),
+    }
+    try:
+        tokens = shlex.split(dumper_cmd)
+    except ValueError as exc:
+        err(f"Invalid dumper command: {exc}")
+        return False
+
+    argv = []
+    for tok in tokens:
+        for placeholder, val in subs.items():
+            tok = tok.replace(placeholder, val)
+        argv.append(tok)
+
+    info(f"Running IL2CPP dumper: {argv[0] if argv else dumper_cmd}")
+    try:
+        return subprocess.run(argv).returncode == 0
+    except OSError as exc:
+        err(f"Failed to execute IL2CPP dumper: {exc}")
+        return False
 
 
 def _run_build(root: Path, debug: bool, with_injector: bool) -> int:
-    build_script = root / "resources/scripts/build"
+    build_script = root / "scriptsbuild"
     if not build_script.is_file():
         err(f"Build script not found: {build_script}")
         return 1
@@ -105,9 +122,10 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
         err(f"{GAME_ASSEMBLY_NAME} not found in {game_dir}")
         return 1
 
+    pe_bytes = asm_path.read_bytes()
     game_version = extract_exe_version(exe_path)
     build_id = extract_steam_build_id(manifest)
-    sha256 = compute_sha256(asm_path)
+    sha256 = compute_sha256_bytes(pe_bytes)
     sha_changed = sha256 != cfg.get("assembly_sha256", "")
 
     info(
@@ -138,16 +156,16 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
                 '--dumper-cmd "Il2CppDumper {assembly} {metadata} {out_dir}".'
             )
         else:
-            if not _run_dumper(dumper_cmd, game_dir, dump_dir):
+            if not _run_dumper(dumper_cmd, game_dir, dump_path.parent):
                 err("IL2CPP dumper failed.")
                 return 1
             ok("IL2CPP dump refreshed.")
 
-    pe_bytes = asm_path.read_bytes()
     image_base, exec_sections = aob_gen.get_pe_image_base_and_exec_sections(pe_bytes)
-    _, _, _, header_sigs = parse_offsets_h(offsets_h)
+    del pe_bytes
+    _, header_offs, header_rvas, header_sigs = parse_offsets_h(offsets_h)
     existing_sigs = cfg.get("signatures", {})
-    all_sig_names = list(dict.fromkeys([*header_sigs.keys(), *existing_sigs.keys()]))
+    all_sig_names = list(header_sigs.keys())
     used_sigs = find_used_signatures(root / "src", all_sig_names)
 
     dump_types = load_tracked_dump(dump_path) if dump_path.is_file() else {}
@@ -203,18 +221,24 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
         )
         if len(hits) == 1:
             rva = hits[0]
-            ok_count += 1
-            synced_rvas[name] = rva
-            rva_hex = f"0x{rva:X}"
-            prev_rva = existing_sigs.get(name, {}).get("rva", "")
-            delta = (
-                f" (shifted from {prev_rva})"
-                if prev_rva and prev_rva.upper() != rva_hex.upper()
-                else ""
-            )
-            ok(f"  [OK]     {name:44s} -> {rva_hex}{delta}")
-            new_sigs[name] = {"rva": rva_hex, "pattern": pattern, "status": "ok"}
-            continue
+            dump_rva = synced_rvas.get(name)
+            if dump_rva is not None and rva != dump_rva:
+                warn(
+                    f"  [MISMATCH] {name}: AOB hit 0x{rva:X} != dump RVA 0x{dump_rva:X}; treating as broken."
+                )
+            else:
+                ok_count += 1
+                synced_rvas[name] = rva
+                rva_hex = f"0x{rva:X}"
+                prev_rva = existing_sigs.get(name, {}).get("rva", "")
+                delta = (
+                    f" (shifted from {prev_rva})"
+                    if prev_rva and prev_rva.upper() != rva_hex.upper()
+                    else ""
+                )
+                ok(f"  [OK]     {name:44s} -> {rva_hex}{delta}")
+                new_sigs[name] = {"rva": rva_hex, "pattern": pattern, "status": "ok"}
+                continue
 
         if autoheal and name in synced_rvas:
             target_rva = synced_rvas[name]
@@ -253,15 +277,10 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
             if not t:
                 continue
             cpp_vals = parse_cpp_enum(root / rel_src, cpp_enum)
-            mismatched = [
-                k
-                for k, v in cpp_vals.items()
-                if k in t.enum_values and t.enum_values[k] != v
-            ]
-            new_vals = [(k, v) for k, v in t.enum_values.items() if k not in cpp_vals]
+            mismatched, _, new_vals = diff_cpp_enum(cpp_vals, t.enum_values)
             if mismatched:
                 warn(
-                    f"Enum value mismatch in {rel_src} ({cpp_enum}): {mismatched} (manual review required)"
+                    f"Enum value mismatch in {rel_src} ({cpp_enum}): {[m['name'] for m in mismatched]} (manual review required)"
                 )
             elif new_vals:
                 enum_appends.append((rel_src, cpp_enum, new_vals))
@@ -269,9 +288,9 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
                     f"New enum values in dump.cs for {cpp_enum}: {[k for k, _ in new_vals]}"
                 )
 
+    old_cfg_text = config_path.read_text(encoding="utf-8")
     if game_version:
         cfg["version"] = game_version
-    cfg.pop("cheetos-version", None)
     if build_id:
         cfg["steam-build-id"] = build_id
     cfg["assembly_sha256"] = sha256
@@ -283,6 +302,7 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
         "dormant": dormant_count,
     }
     cfg["signatures"] = new_sigs
+    new_cfg_text = json.dumps(cfg, indent="\t") + "\n"
 
     print("")
     info(
@@ -291,10 +311,26 @@ def run_sync_or_heal(args: argparse.Namespace, autoheal: bool) -> int:
     )
 
     if getattr(args, "check", False):
-        info("--check mode: no files were modified.")
-        return 1 if broken_count > 0 else 0
+        pending_cfg = new_cfg_text != old_cfg_text
+        pending_rva = any(header_rvas.get(k) != v for k, v in synced_rvas.items())
+        pending_off = any(header_offs.get(k) != v for k, v in synced_offs.items())
+        has_drift = (
+            pending_cfg
+            or pending_rva
+            or pending_off
+            or bool(healed_sigs)
+            or bool(enum_appends)
+        )
+        if has_drift:
+            warn(
+                f"--check: pending drift (config={pending_cfg}, rvas={pending_rva}, "
+                f"offsets={pending_off}, healed={len(healed_sigs)}, enums={len(enum_appends)})."
+            )
+        else:
+            info("--check mode: no drift detected.")
+        return 1 if (broken_count > 0 or has_drift) else 0
 
-    config_path.write_text(json.dumps(cfg, indent="\t") + "\n", encoding="utf-8")
+    config_path.write_text(new_cfg_text, encoding="utf-8")
     ok(f"Updated {config_path.relative_to(root)}")
 
     if autoheal or getattr(args, "sync_offsets", False):

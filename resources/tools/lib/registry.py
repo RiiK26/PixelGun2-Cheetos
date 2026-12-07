@@ -170,7 +170,7 @@ TRACKED_FIELDS: Dict[str, Tuple[str, str, str]] = {
         "_renderedAliveState",
     ),
     "kHitboxSet_AimAssistHeadHitbox": (
-        "",
+        "Psa.Core.Modules.Characters.Components.Implementation",
         "HitboxSetComponent",
         "AimAssistHeadHitbox",
     ),

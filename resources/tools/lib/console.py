@@ -16,15 +16,17 @@
 
 """Shared ANSI console formatting helpers for PG2-Cheetos tooling."""
 
+import os
 import sys
 
-RED = "\033[0;31m"
-GREEN = "\033[0;32m"
-YELLOW = "\033[1;33m"
-CYAN = "\033[0;36m"
-PURPLE = "\033[0;35m"
-BOLD = "\033[1m"
-NC = "\033[0m"
+_USE_COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+RED = "\033[0;31m" if _USE_COLOR else ""
+GREEN = "\033[0;32m" if _USE_COLOR else ""
+YELLOW = "\033[1;33m" if _USE_COLOR else ""
+CYAN = "\033[0;36m" if _USE_COLOR else ""
+PURPLE = "\033[0;35m" if _USE_COLOR else ""
+BOLD = "\033[1m" if _USE_COLOR else ""
+NC = "\033[0m" if _USE_COLOR else ""
 
 
 def header(title: str) -> None:

@@ -31,19 +31,29 @@ import sys
 from typing import List, Optional, Tuple
 
 IMAGE_SCN_MEM_EXECUTE = 0x20000000
+_HEX_BYTE_RE = re.compile(r"^[0-9A-Fa-f]{2}$")
 
 
 def get_pe_image_base_and_exec_sections(
     pe_bytes: bytes,
 ) -> Tuple[int, List[Tuple[str, int, bytes]]]:
     """Returns (image_base, [(sec_name, virtual_address, raw_bytes), ...])."""
+    if len(pe_bytes) < 0x40 or pe_bytes[:2] != b"MZ":
+        raise ValueError("Invalid MZ header.")
+
     e_lfanew = struct.unpack_from("<I", pe_bytes, 0x3C)[0]
-    if pe_bytes[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
+    if (
+        e_lfanew + 24 > len(pe_bytes)
+        or pe_bytes[e_lfanew : e_lfanew + 4] != b"PE\x00\x00"
+    ):
         raise ValueError("Invalid PE signature.")
 
     num_sections = struct.unpack_from("<H", pe_bytes, e_lfanew + 6)[0]
     opt_hdr_size = struct.unpack_from("<H", pe_bytes, e_lfanew + 20)[0]
     opt_off = e_lfanew + 24
+    if opt_off + opt_hdr_size > len(pe_bytes):
+        raise ValueError("Truncated PE optional header.")
+
     magic = struct.unpack_from("<H", pe_bytes, opt_off)[0]
     if magic == 0x20B:  # PE32+ (x64)
         image_base = struct.unpack_from("<Q", pe_bytes, opt_off + 24)[0]
@@ -51,6 +61,9 @@ def get_pe_image_base_and_exec_sections(
         image_base = struct.unpack_from("<I", pe_bytes, opt_off + 28)[0]
 
     sec_off = opt_off + opt_hdr_size
+    if sec_off + num_sections * 40 > len(pe_bytes):
+        raise ValueError("Truncated PE section table.")
+
     exec_sections: List[Tuple[str, int, bytes]] = []
     for i in range(num_sections):
         off = sec_off + i * 40
@@ -58,19 +71,31 @@ def get_pe_image_base_and_exec_sections(
         _, vaddr, rsize, rptr = struct.unpack_from("<IIII", pe_bytes, off + 8)
         chars = struct.unpack_from("<I", pe_bytes, off + 36)[0]
         if chars & IMAGE_SCN_MEM_EXECUTE:
-            exec_sections.append((name, vaddr, pe_bytes[rptr : rptr + rsize]))
+            end = min(len(pe_bytes), rptr + rsize)
+            if rptr < end:
+                exec_sections.append((name, vaddr, pe_bytes[rptr:end]))
 
     return image_base, exec_sections
 
 
-def compile_aob_regex(pattern: str) -> bytes:
-    parts = []
-    for tok in pattern.strip().split():
+def _parse_pattern(pattern: str) -> List[Optional[int]]:
+    tokens = pattern.strip().split()
+    if not tokens:
+        raise ValueError("Empty AOB pattern.")
+    parsed: List[Optional[int]] = []
+    for tok in tokens:
         if tok in ("?", "??"):
-            parts.append(b".")
+            parsed.append(None)
+        elif _HEX_BYTE_RE.match(tok):
+            parsed.append(int(tok, 16))
         else:
-            parts.append(re.escape(bytes([int(tok, 16)])))
-    return b"".join(parts)
+            raise ValueError(f"Invalid AOB token: {tok!r}")
+    return parsed
+
+
+def compile_aob_regex(pattern: str) -> bytes:
+    parsed = _parse_pattern(pattern)
+    return b"".join(b"." if b is None else re.escape(bytes([b])) for b in parsed)
 
 
 def scan_pattern(
@@ -79,20 +104,69 @@ def scan_pattern(
     max_hits: int = 3,
 ) -> List[int]:
     """Scans all executable PE sections for an IDA-style AOB pattern. Returns matching RVAs."""
-    rx = compile_aob_regex(pattern)
+    parsed = _parse_pattern(pattern)
+    pat_len = len(parsed)
+
+    # Find longest contiguous non-wildcard literal byte run for fast C-level buf.find() jumping.
+    best_start = -1
+    best_len = 0
+    cur_start = -1
+    cur_len = 0
+    for idx, b in enumerate(parsed):
+        if b is not None:
+            if cur_start == -1:
+                cur_start = idx
+                cur_len = 1
+            else:
+                cur_len += 1
+            if cur_len > best_len:
+                best_start = cur_start
+                best_len = cur_len
+        else:
+            cur_start = -1
+            cur_len = 0
+
     hits: List[int] = []
+    if best_len == 0:
+        rx = re.compile(compile_aob_regex(pattern), re.DOTALL)
+        for _, vaddr, buf in exec_sections:
+            for m in rx.finditer(buf):
+                hits.append(vaddr + m.start())
+                if len(hits) >= max_hits:
+                    return hits
+        return hits
+
+    anchor = bytes(parsed[best_start : best_start + best_len])  # type: ignore[arg-type]
+    checks = [
+        (idx, b)
+        for idx, b in enumerate(parsed)
+        if b is not None and not (best_start <= idx < best_start + best_len)
+    ]
+
     for _, vaddr, buf in exec_sections:
-        for m in re.finditer(rx, buf, re.DOTALL):
-            hits.append(vaddr + m.start())
-            if len(hits) >= max_hits:
-                return hits
+        buf_len = len(buf)
+        if pat_len > buf_len:
+            continue
+        search_pos = best_start
+        max_anchor_pos = buf_len - (pat_len - best_start)
+        while search_pos <= max_anchor_pos:
+            idx = buf.find(anchor, search_pos, max_anchor_pos + best_len)
+            if idx == -1:
+                break
+            start = idx - best_start
+            if all(buf[start + off] == val for off, val in checks):
+                hits.append(vaddr + start)
+                if len(hits) >= max_hits:
+                    return hits
+            search_pos = idx + 1
+
     return hits
 
 
 def _wildcard_instruction(bhex: List[str], asm: str) -> List[str]:
     bs = list(bhex)
     if re.match(
-        r"^(call|jmp|je|jne|jz|jnz|jg|jge|jl|jle|ja|jae|jb|jbe|js|jns|jo|jno)\s+0x",
+        r"^(call|jmp|je|jne|jz|jnz|jg|jge|jl|jle|ja|jae|jb|jbe|js|jns|jo|jno|jp|jnp)\s+0x",
         asm,
     ):
         if len(bs) >= 5:
@@ -102,15 +176,24 @@ def _wildcard_instruction(bhex: List[str], asm: str) -> List[str]:
     elif re.search(r"\[rip[+-]0x", asm):
         if re.search(r"\[rip[+-]0x[0-9a-f]+\],\s*0x", asm):
             upper = asm.upper()
-            if "BYTE PTR" in upper:
+            if "BYTE PTR" in upper and len(bs) >= 5:
                 bs[-5:-1] = ["?"] * 4
-            elif "DWORD PTR" in upper or "QWORD PTR" in upper:
+            elif "WORD PTR" in upper and len(bs) >= 6:
+                bs[-6:-2] = ["?"] * 4
+            elif ("DWORD PTR" in upper or "QWORD PTR" in upper) and len(bs) >= 8:
                 bs[-8:-4] = ["?"] * 4
-            else:
+            elif len(bs) >= 4:
                 bs[-4:] = ["?"] * 4
-        else:
+        elif len(bs) >= 4:
             bs[-4:] = ["?"] * 4
     return bs
+
+
+def _trim_wildcards(tokens: List[str]) -> List[str]:
+    sub = list(tokens)
+    while sub and sub[-1] == "?":
+        sub.pop()
+    return sub
 
 
 def generate_unique_aob(
@@ -135,60 +218,70 @@ def generate_unique_aob(
         "-d",
         "-M",
         "intel",
+        "--insn-width=16",
         f"--start-address={hex(va)}",
         f"--stop-address={hex(va + max_bytes)}",
         str(dll_path),
     ]
     out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL)
 
-    tokens: List[str] = []
+    instructions: List[Tuple[List[str], str]] = []
     for line in out.splitlines():
         m = re.match(r"\s*([0-9a-f]+):\s+((?:[0-9a-f]{2}\s)+)\s*(.*)", line)
         if not m:
             continue
         bhex = [b.upper() for b in m.group(2).strip().split()]
         asm = m.group(3).strip()
+        if not asm and instructions:
+            instructions[-1][0].extend(bhex)
+            continue
         if asm.startswith("int3"):
             break
-        tokens.extend(_wildcard_instruction(bhex, asm))
+        instructions.append((bhex, asm))
         if asm == "ret":
             break
+
+    tokens: List[str] = []
+    for bhex, asm in instructions:
+        tokens.extend(_wildcard_instruction(bhex, asm))
 
     if not tokens:
         return None, 0
 
-    # If the entire function is shorter than min_len (e.g. tiny getter), test full function directly
-    if len(tokens) < min_len:
-        sub = list(tokens)
-        while sub and sub[-1] == "?":
-            sub.pop()
-        if not sub:
-            return None, 0
-        pat = " ".join(sub)
-        hits = scan_pattern(exec_sections, pat, max_hits=3)
-        return (pat, 1) if (len(hits) == 1 and hits[0] == rva) else (None, len(hits))
+    # Fail fast in 1 scan if the full function is not unique at `rva`
+    full_sub = _trim_wildcards(tokens)
+    if not full_sub:
+        return None, 0
+    full_pat = " ".join(full_sub)
+    full_hits = scan_pattern(exec_sections, full_pat, max_hits=3)
+    if len(full_hits) != 1 or full_hits[0] != rva:
+        return None, len(full_hits)
 
-    # Try increasing prefix lengths (step 2 bytes) for the shortest unique pattern
-    for length in range(min_len, len(tokens) + 1, 2):
-        sub = list(tokens[:length])
-        while sub and sub[-1] == "?":
-            sub.pop()
+    if len(tokens) <= min_len:
+        return full_pat, 1
+
+    # Binary search shortest unique prefix length (unique at L implies unique at >L)
+    lengths = list(range(min_len, len(tokens) + 1, 2))
+    if lengths[-1] != len(tokens):
+        lengths.append(len(tokens))
+
+    lo, hi = 0, len(lengths) - 1
+    best_pat = full_pat
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        sub = _trim_wildcards(tokens[: lengths[mid]])
         if len(sub) < 8:
+            lo = mid + 1
             continue
         pat = " ".join(sub)
         hits = scan_pattern(exec_sections, pat, max_hits=3)
         if len(hits) == 1 and hits[0] == rva:
-            return pat, 1
+            best_pat = pat
+            hi = mid - 1
+        else:
+            lo = mid + 1
 
-    # Final attempt with full token list
-    sub = list(tokens)
-    while sub and sub[-1] == "?":
-        sub.pop()
-    pat = " ".join(sub)
-    hits = scan_pattern(exec_sections, pat, max_hits=3)
-    if len(hits) == 1 and hits[0] == rva:
-        return pat, 1
-    return None, len(hits)
+    return best_pat, 1
 
 
 def main() -> int:
