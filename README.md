@@ -7,7 +7,7 @@
 **Internal x64 C++20 Trainer for Pixel Gun 2**
 
 [![C++20](https://img.shields.io/badge/C%2B%2B20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white)](https://isocpp.org/)
-[![License](https://img.shields.io/badge/License-Apache_2.0-D22128?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-D22128?style=for-the-badge&logo=apache&logoColor=white)](license)
 
 </div>
 
@@ -36,7 +36,6 @@
 | `INSERT` | Toggle menu |
 | `↑` / `↓` / `←` / `→` | Navigate & adjust sliders |
 | `ENTER` | Toggle option / run action |
-| `END` | Unload DLL cleanly |
 
 ## Quick Start
 
@@ -50,10 +49,10 @@ Requires [`protontricks`](https://github.com/Matoking/protontricks) (native or F
 
 ```bash
 # Inject into a running Pixel Gun 2 session
-./resources/scripts/run.sh inject
+./scripts/run.sh
 
 # Or add to Steam Launch Options:
-# /path/to/resources/scripts/run.sh %command%
+# /path/to/scripts/run.sh %command%
 ```
 
 <details>
@@ -66,8 +65,8 @@ Only `Release` (logging stripped) and `Debug` (`ENABLE_DEBUG_LOG` enabled) confi
 Requires `cmake` (3.20+), `ninja` (or `make`), and `x86_64-w64-mingw32-g++`:
 
 ```bash
-./resources/scripts/build release --injector   # Release DLL + Injector
-./resources/scripts/build debug --injector     # Debug DLL + Injector
+./scripts/build release --injector   # Release DLL + Injector
+./scripts/build debug --injector     # Debug DLL + Injector
 ```
 
 #### Windows (MSVC)
