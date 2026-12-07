@@ -7,7 +7,7 @@ string(JSON PARSED_PROJECT_NAME GET "${VERSION_JSON_CONTENT}" "project")
 
 project(
     ${PARSED_PROJECT_NAME}
-    LANGUAGES CXX C RC
+    LANGUAGES CXX C
 )
 
 if(NOT WIN32)
@@ -37,12 +37,10 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 
-add_compile_definitions(NOMINMAX)
+add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
 add_compile_definitions("PROJECT_VERSION=\"${PARSED_VERSION}\"")
 add_compile_definitions("DLL_NAME=\"${PARSED_PROJECT_NAME}.dll\"")
 add_compile_definitions("INJECTOR_NAME=\"${PARSED_PROJECT_NAME}_Injector.exe\"")
-add_compile_definitions("TARGET_DLL_NAME=\"${PARSED_PROJECT_NAME}.dll\"")
-add_compile_definitions("TARGET_INJECTOR_NAME=\"${PARSED_PROJECT_NAME}_Injector.exe\"")
 
 add_compile_definitions($<$<CONFIG:Release>:NDEBUG>)
 add_compile_definitions($<$<CONFIG:Debug>:ENABLE_DEBUG_LOG>)
@@ -128,6 +126,7 @@ target_link_libraries(trainer PRIVATE
 # Standalone Injector (console app)
 # ============================================
 if(BUILD_INJECTOR)
+  enable_language(RC)
   add_executable(injector
       src/injector/mainInjector.cpp
       resources/fetchinjectorimage.rc
