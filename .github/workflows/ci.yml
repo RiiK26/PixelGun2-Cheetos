@@ -44,8 +44,11 @@ jobs:
           sig_names = set(re.findall(r"k[A-Za-z0-9_]+(?=\s*=)", sig_block))
           cfg_sigs = set((cfg.get("signatures") or {}).keys())
           missing_in_cfg = sorted(sig_names - cfg_sigs)
+          extra_in_cfg = sorted(cfg_sigs - sig_names)
           if missing_in_cfg:
               errors.append(f"Signatures in src/utils/offsets.h missing from config.json: {missing_in_cfg}")
+          if extra_in_cfg:
+              errors.append(f"Stale signatures in config.json missing from src/utils/offsets.h: {extra_in_cfg}")
 
           # 3. Check Apache 2.0 license header on all non-vendor C/C++ files
           for path in sorted(Path("src").rglob("*")):
@@ -59,7 +62,7 @@ jobs:
 
           # 4. Check no hardcoded local host paths leaked into tracked project files
           forbidden = re.compile(r"(/home/[A-Za-z0-9_.-]+|/data/SteamLibrary|C:\\\\Users\\\\)", re.IGNORECASE)
-          scan_roots = [Path("src"), Path("resources/tools"), Path("resources/scripts"), Path(".agents"), Path("config.json")]
+          scan_roots = [Path("src"), Path("resources/tools"), Path("scripts"), Path(".agents"), Path("config.json")]
           for root in scan_roots:
               files = [root] if root.is_file() else (sorted(root.rglob("*")) if root.exists() else [])
               for path in files:
