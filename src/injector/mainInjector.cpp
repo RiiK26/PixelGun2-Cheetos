@@ -15,6 +15,7 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
+#include <bit>
 #include <cwctype>
 #include <cstdlib>
 #include <chrono>
@@ -358,7 +359,7 @@ bool InjectDLL(DWORD pid, const std::wstring& dllPath)
 
   // Create remote thread to call LoadLibraryW
   ScopedHandle hThread(CreateRemoteThread(
-    hProcess.Get(), nullptr, 0, reinterpret_cast<LPTHREAD_START_ROUTINE>(loadLibrary), remoteMem, 0, nullptr
+    hProcess.Get(), nullptr, 0, std::bit_cast<LPTHREAD_START_ROUTINE>(loadLibrary), remoteMem, 0, nullptr
   ));
 
   if (!hThread) {

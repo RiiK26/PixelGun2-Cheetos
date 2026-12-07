@@ -16,6 +16,7 @@
 #include "il2cpp.h"
 #include "logger.h"
 
+#include <bit>
 #include <cstring>
 
 namespace IL2CPP
@@ -48,7 +49,7 @@ namespace IL2CPP
   template<typename T>
   static bool LoadExport(HMODULE mod, const char* name, T& outFn)
   {
-    outFn = reinterpret_cast<T>(GetProcAddress(mod, name));
+    outFn = std::bit_cast<T>(GetProcAddress(mod, name));
     if (!outFn) {
       Logger::Log("[IL2CPP] Missing export: %s", name);
       return false;
