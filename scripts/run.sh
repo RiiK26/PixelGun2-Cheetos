@@ -6,9 +6,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Determine if running from source tree (resources/scripts/) or release package (root)
-if [ -f "$SCRIPT_DIR/../../config.json" ]; then
-    PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# Determine if running from source tree (scripts) or release package (root)
+if [ -f "$SCRIPT_DIR/../config.json" ]; then
+    PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
     CONFIG_FILE="$PROJECT_ROOT/config.json"
     BIN_DIR="$PROJECT_ROOT/build/bin"
 else
@@ -20,8 +20,12 @@ STEAM_APP_ID="3456950"
 
 PROJECT_NAME="PG2-Cheetos"
 if [ -f "$CONFIG_FILE" ]; then
-    PARSED_NAME=$(grep -o '"project"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_FILE" | sed -E 's/.*"project"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' || true)
+    PARSED_NAME=$(grep -o '"project"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_FILE" | head -n 1 | sed -E 's/.*"project"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' || true)
     if [ -n "$PARSED_NAME" ]; then
+        if [[ ! "$PARSED_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "  [!] Invalid project name in config.json: $PARSED_NAME" >&2
+            exit 1
+        fi
         PROJECT_NAME="$PARSED_NAME"
     fi
 fi
@@ -48,10 +52,14 @@ banner() {
 info()    { echo -e "  ${CYAN}[*]${NC} $*"; }
 success() { echo -e "  ${GREEN}[+]${NC} $*"; }
 warn()    { echo -e "  ${YELLOW}[!]${NC} $*"; }
-error()   { echo -e "  ${RED}[!]${NC} $*"; }
+error()   { echo -e "  ${RED}[!]${NC} $*" >&2; }
 
 # --- Locate Steam game directory ---
 find_game_dir() {
+    if [ -n "${PG2_GAME_DIR:-}" ] && [ -d "$PG2_GAME_DIR" ]; then
+        echo "$PG2_GAME_DIR"
+        return 0
+    fi
     local app_id="$STEAM_APP_ID"
     local steam_roots=(
         "$HOME/.local/share/Steam"
@@ -70,7 +78,7 @@ find_game_dir() {
                     if [ -n "$lib_path" ] && [ -d "$lib_path" ]; then
                         libraries+=("$lib_path")
                     fi
-                done < <(grep -o '"path"[[:space:]]*"[^"]*"' "$vdf" | sed -E 's/.*"path"[[:space:]]*"([^"]*)".*/\1/' | sed 's/\\\\/\\/g' || true)
+                done < <(grep -o '"path"[[:space:]]*"[^"]*"' "$vdf" | sed -E 's/.*"path"[[:space:]]*"([^"]*)".*/\1/' | sed 's|\\\\|/|g' || true)
             fi
         fi
     done
@@ -86,12 +94,10 @@ find_game_dir() {
             fi
         fi
 
-        for candidate in "$lib/steamapps/common/Pixel Gun 2" "$lib/steamapps/common/Pixel Gun 2"; do
-            if [ -d "$candidate" ]; then
-                echo "$candidate"
-                return 0
-            fi
-        done
+        if [ -d "$lib/steamapps/common/Pixel Gun 2" ]; then
+            echo "$lib/steamapps/common/Pixel Gun 2"
+            return 0
+        fi
     done
 
     return 1
@@ -99,19 +105,23 @@ find_game_dir() {
 
 # Check if actual Windows game executable is running under Wine/Proton
 is_game_running() {
-    pgrep -f -i "Pixel Gun 2\.exe" >/dev/null 2>&1
+    local pid cmdline
+    while read -r pid; do
+        [ -n "$pid" ] || continue
+        cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+        if [[ -n "$cmdline" && "$cmdline" != *"reaper"* && "$cmdline" != *"run.sh"* ]]; then
+            return 0
+        fi
+    done < <(pgrep -f -i "Pixel Gun 2\.exe" || true)
+    return 1
 }
 
 check_build() {
-    if [ ! -f "$BIN_DIR/$DLL_NAME" ] && [ -f "$BIN_DIR/lib$DLL_NAME" ]; then
-        info "Found lib$DLL_NAME, copying to $DLL_NAME for injector compatibility..."
-        cp "$BIN_DIR/lib$DLL_NAME" "$BIN_DIR/$DLL_NAME"
-    fi
 
     if [ ! -f "$BIN_DIR/$DLL_NAME" ]; then
         error "$DLL_NAME not found."
         if [[ "$BIN_DIR" == *"build/bin"* ]]; then
-            echo "    Run build first: ./resources/scripts/build release --injector"
+            echo "    Run build first: ./scriptsbuild release --injector"
         fi
         exit 1
     fi
@@ -119,7 +129,7 @@ check_build() {
     if [ ! -f "$BIN_DIR/$INJECTOR_NAME" ]; then
         error "$INJECTOR_NAME not found."
         if [[ "$BIN_DIR" == *"build/bin"* ]]; then
-            echo "    Run build first: ./resources/scripts/build release --injector"
+            echo "    Run build first: ./scriptsbuild release --injector"
         fi
         exit 1
     fi
@@ -211,11 +221,13 @@ show_status() {
     fi
 
     echo ""
-    info "Wine:"
-    if command -v wine &>/dev/null; then
-        success "  wine installed   ✓  ($(wine --version 2>/dev/null || echo 'unknown version'))"
+    info "Protontricks:"
+    if command -v protontricks &>/dev/null; then
+        success "  protontricks installed ✓"
+    elif command -v flatpak &>/dev/null && flatpak list --app 2>/dev/null | grep -q com.github.Matoking.protontricks; then
+        success "  protontricks (Flatpak) ✓"
     else
-        warn "  wine installed   ✗"
+        warn "  protontricks installed ✗"
     fi
 
     echo ""
@@ -227,14 +239,16 @@ show_status() {
 main() {
     banner
 
-    if [[ "${1:-}" == *"/steamapps/"* || "${1:-}" == *"proton"* || "${1:-}" == *"SteamLinuxRuntime"* || "${1:-}" == *"reaper"* ]]; then
-        info "Steam Launch Option detected. Preparing environment..."
-        check_build
-        launch_wine &
+    for arg in "$@"; do
+        if [[ "$arg" == *"/steamapps/"* || "$arg" == *"proton"* || "$arg" == *"SteamLinuxRuntime"* || "$arg" == *"reaper"* ]]; then
+            info "Steam Launch Option detected. Preparing environment..."
+            check_build
+            launch_wine &
 
-        info "Starting game via exec..."
-        exec "$@"
-    fi
+            info "Starting game via exec..."
+            exec "$@"
+        fi
+    done
 
     case "${1:-inject}" in
         inject)
@@ -257,7 +271,7 @@ main() {
             echo "    help       — Show this help message"
             echo ""
             echo "  Steam Launch Option:"
-            echo "    /path/to/script.sh %command%"
+            echo "    /path/to/scriptsrun.sh %command%"
             echo ""
             ;;
         *)

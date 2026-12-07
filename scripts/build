@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUILD_DIR="$PROJECT_ROOT/build"
 BIN_DIR="$BUILD_DIR/bin"
 CONFIG_FILE="$PROJECT_ROOT/config.json"
@@ -16,8 +16,12 @@ TOOLCHAIN_FILE="$PROJECT_ROOT/resources/cmake/mingw-toolchain.cmake"
 
 PROJECT_NAME="PG2-Cheetos"
 if [ -f "$CONFIG_FILE" ]; then
-    PARSED_NAME=$(grep -o '"project"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_FILE" | sed -E 's/.*"project"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' || true)
+    PARSED_NAME=$(grep -o '"project"[[:space:]]*:[[:space:]]*"[^"]*"' "$CONFIG_FILE" | head -n 1 | sed -E 's/.*"project"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/' || true)
     if [ -n "$PARSED_NAME" ]; then
+        if [[ ! "$PARSED_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "  [!] Invalid project name in config.json: $PARSED_NAME" >&2
+            exit 1
+        fi
         PROJECT_NAME="$PARSED_NAME"
     fi
 fi
@@ -35,7 +39,7 @@ NC='\033[0m'
 info()    { echo -e "  ${CYAN}[*]${NC} $*"; }
 success() { echo -e "  ${GREEN}[+]${NC} $*"; }
 warn()    { echo -e "  ${YELLOW}[!]${NC} $*"; }
-error()   { echo -e "  ${RED}[!]${NC} $*"; }
+error()   { echo -e "  ${RED}[!]${NC} $*" >&2; }
 
 usage() {
     echo "  Usage: $0 [command] [options]"
@@ -55,8 +59,13 @@ usage() {
 }
 
 check_deps() {
+    local build_injector="${1:-OFF}"
     local missing=()
-    for cmd in cmake x86_64-w64-mingw32-g++; do
+    local deps=(cmake x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++)
+    if [ "$build_injector" = "ON" ]; then
+        deps+=(x86_64-w64-mingw32-windres)
+    fi
+    for cmd in "${deps[@]}"; do
         if ! command -v "$cmd" &>/dev/null; then
             missing+=("$cmd")
         fi
@@ -113,6 +122,10 @@ build_project() {
     success "Build complete (${build_type})!"
     success "  $DLL_NAME      -> $BIN_DIR/$DLL_NAME"
     if [ "$build_injector" = "ON" ]; then
+        if [ ! -f "$BIN_DIR/$INJECTOR_NAME" ]; then
+            error "Build failed — $INJECTOR_NAME not produced."
+            exit 1
+        fi
         success "  $INJECTOR_NAME -> $BIN_DIR/$INJECTOR_NAME"
     else
         info "  $INJECTOR_NAME skipped (pass --injector to build)"
@@ -153,17 +166,17 @@ main() {
         esac
     done
 
-    check_deps
-
     case "$action" in
         clean)
             clean_build
             ;;
         rebuild)
+            check_deps "$build_injector"
             clean_build
             build_project "$build_type" "$build_injector"
             ;;
         build)
+            check_deps "$build_injector"
             build_project "$build_type" "$build_injector"
             ;;
     esac
