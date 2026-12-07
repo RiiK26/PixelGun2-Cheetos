@@ -19,6 +19,7 @@
 
 #include <imgui.h>
 #include <algorithm>
+#include <atomic>
 
 namespace Visual::HeadDotEsp
 {
@@ -30,15 +31,15 @@ namespace Visual::HeadDotEsp
     group.AddBool("esp_head_dot", "ESP Head Dot", &g_enabled);
   }
 
-  void Shutdown() { g_enabled = false; }
+  void Shutdown() { std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed); }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
 
   void Render(
     ImDrawList* drawList, float screenWidth, float screenHeight, const std::vector<EspShared::PlayerSnapshot>& players
   )
   {
-    if (!g_enabled || !drawList) {
+    if (!IsEnabled() || !drawList) {
       return;
     }
 
@@ -47,19 +48,19 @@ namespace Visual::HeadDotEsp
     constexpr ImU32 kOutlineColor  = IM_COL32(0, 0, 0, 220);
 
     for (const auto& p : players) {
-      if (p.headVx < 0.0f || p.headVx > 1.0f || p.headVy < 0.0f || p.headVy > 1.0f) {
+      float hx = 0.0f;
+      float hy = 0.0f;
+      if (!EspShared::ViewportToScreen(p.headVx, p.headVy, screenWidth, screenHeight, hx, hy)) {
         continue;
       }
 
-      const float topY      = (1.0f - p.maxVy) * screenHeight;
-      const float bottomY   = (1.0f - p.minVy) * screenHeight;
-      const float boxHeight = bottomY - topY;
-      if (boxHeight < 2.0f) {
+      EspShared::ScreenBox box{};
+      if (!EspShared::ComputeScreenBox(p, screenWidth, screenHeight, box)) {
         continue;
       }
 
-      const float  radius = std::clamp(boxHeight * 0.07f, 2.5f, 7.0f);
-      const ImVec2 center(p.headVx * screenWidth, (1.0f - p.headVy) * screenHeight);
+      const float  radius = std::clamp(box.height * 0.07f, 2.5f, 7.0f);
+      const ImVec2 center(hx, hy);
       const ImU32  color = p.isEnemy ? kEnemyColor : kTeammateColor;
 
       drawList->AddCircleFilled(center, radius + 1.0f, kOutlineColor, 16);

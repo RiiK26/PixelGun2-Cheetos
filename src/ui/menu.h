@@ -92,9 +92,8 @@ namespace Menu
   void AddMenuItem(MenuItem item);
   void ClearMenuItems();
   bool IsOpen();
-  void SetOpen(bool open);
 
-  void InitImGuiCommon(HWND hWnd);
+  bool InitImGuiCommon(HWND hWnd);
   void Render();
   void Shutdown();
 }  // namespace Menu

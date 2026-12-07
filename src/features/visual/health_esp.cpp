@@ -19,6 +19,7 @@
 
 #include <imgui.h>
 #include <algorithm>
+#include <atomic>
 
 namespace Visual::HealthEsp
 {
@@ -30,13 +31,13 @@ namespace Visual::HealthEsp
     int         r       = 255;
     int         g       = 255;
     if (clamped >= 0.5f) {
-      // Green (40, 224, 80) -> Yellow (255, 224, 48)
+      // Green (40, 224, 56) -> Yellow (255, 224, 56)
       const float t = (clamped - 0.5f) * 2.0f;
       r             = static_cast<int>(255.0f - (215.0f * t));
       g             = 224;
     }
     else {
-      // Yellow (255, 224, 48) -> Red (255, 56, 56)
+      // Yellow (255, 224, 56) -> Red (255, 56, 56)
       const float t = clamped * 2.0f;
       r             = 255;
       g             = static_cast<int>(56.0f + (168.0f * t));
@@ -50,15 +51,15 @@ namespace Visual::HealthEsp
     group.AddBool("esp_health", "ESP Health", &g_enabled);
   }
 
-  void Shutdown() { g_enabled = false; }
+  void Shutdown() { std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed); }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
 
   void Render(
     ImDrawList* drawList, float screenWidth, float screenHeight, const std::vector<EspShared::PlayerSnapshot>& players
   )
   {
-    if (!g_enabled || !drawList) {
+    if (!IsEnabled() || !drawList) {
       return;
     }
 
@@ -68,31 +69,29 @@ namespace Visual::HealthEsp
     constexpr float kBarGap       = 4.0f;
 
     for (const auto& p : players) {
-      if (p.healthPct < 0.0f || p.maxVx < 0.0f || p.minVx > 1.0f || p.maxVy < 0.0f || p.minVy > 1.0f) {
+      if (p.healthPct < 0.0f) {
         continue;
       }
 
-      const float topY      = (1.0f - p.maxVy) * screenHeight;
-      const float bottomY   = (1.0f - p.minVy) * screenHeight;
-      const float boxHeight = bottomY - topY;
-      if (boxHeight < 4.0f) {
+      EspShared::ScreenBox box{};
+      if (!EspShared::ComputeScreenBox(p, screenWidth, screenHeight, box, 4.0f)) {
         continue;
       }
 
-      const float centerX  = ((p.minVx + p.maxVx) * 0.5f) * screenWidth;
-      const float boxWidth = boxHeight * 0.55f;
-      const float barRight = centerX - (boxWidth * 0.5f) - kBarGap;
+      const float barRight = box.left - kBarGap;
       const float barLeft  = barRight - kBarWidth;
 
       const float pct      = std::clamp(p.healthPct, 0.0f, 1.0f);
-      const float fillTopY = bottomY - (boxHeight * pct);
+      const float fillTopY = box.bottom - (box.height * pct);
 
-      drawList->AddRectFilled(ImVec2(barLeft - 1.0f, topY - 1.0f), ImVec2(barRight + 1.0f, bottomY + 1.0f), kBgColor);
+      drawList->AddRectFilled(
+        ImVec2(barLeft - 1.0f, box.top - 1.0f), ImVec2(barRight + 1.0f, box.bottom + 1.0f), kBgColor
+      );
       if (pct > 0.0f) {
-        drawList->AddRectFilled(ImVec2(barLeft, fillTopY), ImVec2(barRight, bottomY), HealthColor(pct));
+        drawList->AddRectFilled(ImVec2(barLeft, fillTopY), ImVec2(barRight, box.bottom), HealthColor(pct));
       }
       drawList->AddRect(
-        ImVec2(barLeft - 1.0f, topY - 1.0f), ImVec2(barRight + 1.0f, bottomY + 1.0f), kOutlineColor, 0.0f, 0, 1.0f
+        ImVec2(barLeft - 1.0f, box.top - 1.0f), ImVec2(barRight + 1.0f, box.bottom + 1.0f), kOutlineColor, 0.0f, 0, 1.0f
       );
     }
   }

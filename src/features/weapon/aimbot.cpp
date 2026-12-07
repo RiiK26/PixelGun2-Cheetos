@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -43,38 +44,44 @@ namespace Weapon::Aimbot
     float distSq{0.0f};
   };
 
-  static bool                                           g_enabled         = false;
-  static bool                                           g_showFov         = false;
-  static bool                                           g_visCheck        = true;
-  static float                                          g_fov             = 120.0f;
-  static float                                          g_smoothness      = 3.0f;
-  static int                                            g_targetBone      = static_cast<int>(TargetBone::Head);
+  static bool                                           g_enabled    = false;
+  static bool                                           g_showFov    = false;
+  static bool                                           g_visCheck   = true;
+  static float                                          g_fov        = 120.0f;
+  static float                                          g_smoothness = 3.0f;
+  static int                                            g_targetBone = static_cast<int>(TargetBone::Head);
 
+  static std::atomic<bool>                              g_shuttingDown{false};
   static uint64_t                                       g_lastSnapshotSeq = 0;
   static uintptr_t                                      g_lockedTargetKey = 0;
   static int                                            g_losMissedTicks  = 0;
+  static float                                          g_remX            = 0.0f;
+  static float                                          g_remY            = 0.0f;
   static std::vector<Visual::EspShared::PlayerSnapshot> g_snapshots;
 
   static void                                           ResetTrackingState()
   {
     g_lockedTargetKey = 0;
     g_losMissedTicks  = 0;
+    g_remX            = 0.0f;
+    g_remY            = 0.0f;
   }
 
   static bool IsGameWindowForeground()
   {
-    HWND fg = GetForegroundWindow();
+    static const DWORD kCurrentPid = GetCurrentProcessId();
+    HWND               fg          = GetForegroundWindow();
     if (!fg) {
       return false;
     }
     DWORD fgPid = 0;
     GetWindowThreadProcessId(fg, &fgPid);
-    return fgPid == GetCurrentProcessId();
+    return fgPid == kCurrentPid;
   }
 
   static bool IsTargetBoneVisible(const Visual::EspShared::PlayerSnapshot& p, TargetBone bone)
   {
-    if (!g_visCheck) {
+    if (!std::atomic_ref<bool>(g_visCheck).load(std::memory_order_relaxed)) {
       return true;
     }
     return (bone == TargetBone::Body) ? p.bodyVisible : p.headVisible;
@@ -89,44 +96,37 @@ namespace Weapon::Aimbot
     float&                                   outY
   )
   {
-    const float topY      = (1.0f - p.maxVy) * screenHeight;
-    const float bottomY   = (1.0f - p.minVy) * screenHeight;
-    const float boxHeight = bottomY - topY;
-    if (boxHeight < 2.0f) {
+    Visual::EspShared::ScreenBox box{};
+    if (!Visual::EspShared::ComputeScreenBox(p, screenWidth, screenHeight, box)) {
       return false;
     }
 
-    const bool  hasValidHead = p.headVx >= 0.0f && p.headVx <= 1.0f && p.headVy >= 0.0f && p.headVy <= 1.0f;
-    const float boxCenterX   = 0.5f * (p.minVx + p.maxVx) * screenWidth;
+    float headX = box.centerX;
+    float headY = box.top + box.height * 0.12f;
+    float hx    = 0.0f;
+    float hy    = 0.0f;
+    if (Visual::EspShared::ViewportToScreen(p.headVx, p.headVy, screenWidth, screenHeight, hx, hy)) {
+      headX = hx;
+      headY = hy;
+    }
 
     switch (bone) {
     case TargetBone::Head :
-      if (hasValidHead) {
-        outX = p.headVx * screenWidth;
-        outY = (1.0f - p.headVy) * screenHeight;
-      }
-      else {
-        outX = boxCenterX;
-        outY = topY + boxHeight * 0.12f;
-      }
+      outX = headX;
+      outY = headY;
       break;
     case TargetBone::Neck :
-      if (hasValidHead) {
-        outX = p.headVx * screenWidth;
-        outY = (1.0f - p.headVy) * screenHeight + boxHeight * 0.10f;
-      }
-      else {
-        outX = boxCenterX;
-        outY = topY + boxHeight * 0.22f;
-      }
+      outX = headX;
+      outY = headY + box.height * 0.10f;
       break;
     case TargetBone::Body :
-      outX = boxCenterX;
-      outY = topY + boxHeight * 0.42f;
+      outX = box.centerX;
+      outY = box.top + box.height * 0.42f;
       break;
     }
 
-    return outX >= 0.0f && outX <= screenWidth && outY >= 0.0f && outY <= screenHeight;
+    return std::isfinite(outX) && std::isfinite(outY) && outX >= 0.0f && outX <= screenWidth && outY >= 0.0f
+        && outY <= screenHeight;
   }
 
   static void EmitRelativeMouseMove(LONG dx, LONG dy)
@@ -148,7 +148,8 @@ namespace Weapon::Aimbot
   )
   {
     constexpr int  kMaxLosGraceTicks = 6;
-    const auto     bone              = static_cast<TargetBone>(std::clamp(g_targetBone, 0, 2));
+    const int      rawBone           = std::atomic_ref<int>(g_targetBone).load(std::memory_order_relaxed);
+    const auto     bone              = static_cast<TargetBone>(std::clamp(rawBone, 0, 2));
     const float    fovSq             = fov * fov;
     const float    stickySq          = (fov * 1.35f) * (fov * 1.35f);
 
@@ -214,14 +215,24 @@ namespace Weapon::Aimbot
     constexpr float kMaxStep     = 15.0f;
 
     if (target.distSq < (kDeadzonePx * kDeadzonePx)) {
+      g_remX = 0.0f;
+      g_remY = 0.0f;
       return;
     }
 
-    const float denom = std::max(1.0f, g_smoothness) * kSensDivisor;
-    const float stepX = std::clamp((target.x - centerX) / denom, -kMaxStep, kMaxStep);
-    const float stepY = std::clamp((target.y - centerY) / denom, -kMaxStep, kMaxStep);
+    const float smooth = std::atomic_ref<float>(g_smoothness).load(std::memory_order_relaxed);
+    const float denom  = std::max(1.0f, smooth) * kSensDivisor;
+    const float stepX  = std::clamp((target.x - centerX) / denom, -kMaxStep, kMaxStep);
+    const float stepY  = std::clamp((target.y - centerY) / denom, -kMaxStep, kMaxStep);
 
-    EmitRelativeMouseMove(static_cast<LONG>(std::lround(stepX)), static_cast<LONG>(std::lround(stepY)));
+    g_remX += stepX;
+    g_remY += stepY;
+    const LONG moveX = static_cast<LONG>(std::trunc(g_remX));
+    const LONG moveY = static_cast<LONG>(std::trunc(g_remY));
+    g_remX -= static_cast<float>(moveX);
+    g_remY -= static_cast<float>(moveY);
+
+    EmitRelativeMouseMove(moveX, moveY);
   }
 
   void RegisterSettings()
@@ -237,6 +248,7 @@ namespace Weapon::Aimbot
 
   bool Init()
   {
+    g_shuttingDown.store(false, std::memory_order_release);
     g_snapshots.reserve(32);
     g_lastSnapshotSeq = 0;
     ResetTrackingState();
@@ -245,48 +257,53 @@ namespace Weapon::Aimbot
 
   void Shutdown()
   {
-    g_enabled         = false;
-    g_showFov         = false;
+    g_shuttingDown.store(true, std::memory_order_release);
+    std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed);
+    std::atomic_ref<bool>(g_showFov).store(false, std::memory_order_relaxed);
     g_lastSnapshotSeq = 0;
     ResetTrackingState();
-    g_snapshots.clear();
   }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
+
+  bool IsVisCheckEnabled() { return std::atomic_ref<bool>(g_visCheck).load(std::memory_order_relaxed); }
+
+  bool TargetsBody()
+  {
+    const int rawBone = std::atomic_ref<int>(g_targetBone).load(std::memory_order_relaxed);
+    return static_cast<TargetBone>(std::clamp(rawBone, 0, 2)) == TargetBone::Body;
+  }
 
   void UpdateAndRender(ImDrawList* drawList, float screenWidth, float screenHeight)
   {
-    if (screenWidth <= 1.0f || screenHeight <= 1.0f) {
+    if (g_shuttingDown.load(std::memory_order_acquire) || screenWidth <= 1.0f || screenHeight <= 1.0f) {
       return;
     }
 
     const float centerX = screenWidth * 0.5f;
     const float centerY = screenHeight * 0.5f;
-    const float fov     = std::clamp(g_fov, 20.0f, 400.0f);
+    const float rawFov  = std::atomic_ref<float>(g_fov).load(std::memory_order_relaxed);
+    const float fov     = std::clamp(rawFov, 20.0f, 400.0f);
 
-    if (g_showFov && drawList) {
+    if (std::atomic_ref<bool>(g_showFov).load(std::memory_order_relaxed) && drawList) {
       const ImVec2 center(centerX, centerY);
       drawList->AddCircle(center, fov + 1.0f, IM_COL32(0, 0, 0, 140), 64, 1.5f);
       drawList->AddCircle(center, fov, IM_COL32(255, 255, 255, 190), 64, 1.25f);
     }
 
-    if (!g_enabled || Menu::IsOpen() || !IsGameWindowForeground()) {
+    if (!IsEnabled() || Menu::IsOpen() || !IsGameWindowForeground()) {
       g_lastSnapshotSeq = 0;
       ResetTrackingState();
       return;
     }
 
-    uint64_t seq = 0;
-    Visual::EspShared::GetFrameSnapshots(g_snapshots, &seq);
+    if (!Visual::EspShared::GetFrameSnapshots(g_snapshots, &g_lastSnapshotSeq)) {
+      return;
+    }
     if (g_snapshots.empty()) {
       ResetTrackingState();
       return;
     }
-
-    if (seq == g_lastSnapshotSeq) {
-      return;
-    }
-    g_lastSnapshotSeq = seq;
 
     SelectedTarget target{};
     if (!SelectTarget(screenWidth, screenHeight, centerX, centerY, fov, target)) {

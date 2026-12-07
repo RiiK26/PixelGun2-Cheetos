@@ -18,6 +18,7 @@
 #include "../../utils/settings_registry.h"
 
 #include <imgui.h>
+#include <atomic>
 
 namespace Visual::SnaplineEsp
 {
@@ -29,15 +30,15 @@ namespace Visual::SnaplineEsp
     group.AddBool("esp_snapline", "ESP Snapline", &g_enabled);
   }
 
-  void Shutdown() { g_enabled = false; }
+  void Shutdown() { std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed); }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
 
   void Render(
     ImDrawList* drawList, float screenWidth, float screenHeight, const std::vector<EspShared::PlayerSnapshot>& players
   )
   {
-    if (!g_enabled || !drawList) {
+    if (!IsEnabled() || !drawList) {
       return;
     }
 
@@ -48,11 +49,13 @@ namespace Visual::SnaplineEsp
     const ImVec2    origin(screenWidth * 0.5f, screenHeight);
 
     for (const auto& p : players) {
-      if (p.feetVx < 0.0f || p.feetVx > 1.0f || p.feetVy < 0.0f || p.feetVy > 1.0f) {
+      float tx = 0.0f;
+      float ty = 0.0f;
+      if (!EspShared::ViewportToScreen(p.feetVx, p.feetVy, screenWidth, screenHeight, tx, ty)) {
         continue;
       }
 
-      const ImVec2 target(p.feetVx * screenWidth, (1.0f - p.feetVy) * screenHeight);
+      const ImVec2 target(tx, ty);
       const ImU32  color = p.isEnemy ? kEnemyColor : kTeammateColor;
 
       drawList->AddLine(origin, target, kOutlineColor, 2.5f);

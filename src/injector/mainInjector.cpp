@@ -15,27 +15,49 @@
 
 #include <windows.h>
 #include <tlhelp32.h>
+#include <algorithm>
+#include <array>
 #include <bit>
-#include <cwctype>
-#include <cstdlib>
+#include <charconv>
 #include <chrono>
+#include <cwchar>
+#include <cwctype>
 #include <filesystem>
 #include <iostream>
 #include <string>
 #include <string_view>
 #include <thread>
-#include <array>
 
-// Console colors
-#define COLOR_DEFAULT 7
-#define COLOR_GREEN   10
-#define COLOR_RED     12
-#define COLOR_CYAN    11
-#define COLOR_YELLOW  14
-#define COLOR_PURPLE  13
+#ifndef PROJECT_VERSION
+  #define PROJECT_VERSION "Unknown"
+#endif
+
+#define WIDEN2(x) L##x
+#define WIDEN(x)  WIDEN2(x)
+
+#ifndef DLL_NAME
+  #define DLL_NAME "trainer.dll"
+#endif
+
+#ifndef INJECTOR_NAME
+  #define INJECTOR_NAME "PG2_Injector.exe"
+#endif
+
+#define DLL_NAME_W      WIDEN(DLL_NAME)
+#define INJECTOR_NAME_W WIDEN(INJECTOR_NAME)
 
 namespace pg2_injector
 {
+  enum class ConsoleColor : WORD
+  {
+    Default = 7,
+    Green   = 10,
+    Red     = 12,
+    Cyan    = 11,
+    Yellow  = 14,
+    Purple  = 13,
+  };
+
   class ScopedHandle
   {
   public:
@@ -79,506 +101,651 @@ namespace pg2_injector
   private:
     HANDLE m_handle = nullptr;
   };
-}  // namespace pg2_injector
 
-using pg2_injector::ScopedHandle;
+  class ScopedRemoteAlloc
+  {
+  public:
+    ScopedRemoteAlloc(HANDLE hProcess, void* mem) noexcept :
+        m_process(hProcess),
+        m_mem(mem)
+    {
+    }
+    ~ScopedRemoteAlloc() noexcept { Reset(); }
 
-void SetColor(int color)
-{
-  static HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
-  if (hConsole && hConsole != INVALID_HANDLE_VALUE) {
-    SetConsoleTextAttribute(hConsole, static_cast<WORD>(color));
-  }
-}
+    ScopedRemoteAlloc(const ScopedRemoteAlloc&)            = delete;
+    ScopedRemoteAlloc& operator=(const ScopedRemoteAlloc&) = delete;
 
-#ifndef PROJECT_VERSION
-  #define PROJECT_VERSION "Unknown"
-#endif
-
-#define WIDEN2(x) L##x
-#define WIDEN(x)  WIDEN2(x)
-
-#ifndef DLL_NAME
-  #define DLL_NAME "trainer.dll"
-#endif
-
-#ifndef INJECTOR_NAME
-  #define INJECTOR_NAME "PG2_Injector.exe"
-#endif
-
-#define DLL_NAME_W      WIDEN(DLL_NAME)
-#define INJECTOR_NAME_W WIDEN(INJECTOR_NAME)
-
-void PrintBanner()
-{
-  SetColor(COLOR_PURPLE);
-  std::string title   = std::string("PIXEL GUN 2 PC TRAINER v") + PROJECT_VERSION;
-  int         padding = 46 - static_cast<int>(title.length());
-  std::string padStr(padding > 0 ? padding : 0, ' ');
-
-  std::cout << "\n"
-            << "    +----------------------------------------------+\n"
-            << "    |" << title << padStr << "|\n"
-            << "    |                                              |\n"
-            << "    |       DLL Injector                           |\n"
-            << "    +----------------------------------------------+\n"
-            << std::endl;
-  SetColor(COLOR_DEFAULT);
-}
-
-// Case-insensitive substring search without heap allocation
-static bool ContainsCaseInsensitive(std::wstring_view haystack, std::wstring_view needle) noexcept
-{
-  if (needle.empty() || haystack.size() < needle.size())
-    return false;
-
-  const size_t limit = haystack.size() - needle.size();
-  for (size_t i = 0; i <= limit; ++i) {
-    bool match = true;
-    for (size_t j = 0; j < needle.size(); ++j) {
-      if (std::towlower(haystack[i + j]) != std::towlower(needle[j])) {
-        match = false;
-        break;
+    void               Reset() noexcept
+    {
+      if (m_process && m_mem) {
+        VirtualFreeEx(m_process, m_mem, 0, MEM_RELEASE);
+        m_mem = nullptr;
       }
     }
-    if (match)
-      return true;
-  }
-  return false;
-}
 
-// Known process names for Pixel Gun 2
-static constexpr std::array<const wchar_t*, 1> GAME_PROCESS_NAMES = {
-  L"Pixel Gun 2.exe",
-};
+    void Release() noexcept { m_mem = nullptr; }
 
-struct ProcessResult
-{
-  DWORD        pid = 0;
-  std::wstring matchedName;
-};
+  private:
+    HANDLE m_process = nullptr;
+    void*  m_mem     = nullptr;
+  };
 
-static bool IsExactMatch(const wchar_t* exeName) noexcept
-{
-  for (const wchar_t* name : GAME_PROCESS_NAMES) {
-    if (name && _wcsicmp(exeName, name) == 0) {
-      return true;
+  struct ProcessResult
+  {
+    DWORD        pid = 0;
+    std::wstring matchedName;
+  };
+
+  struct CliOptions
+  {
+    bool debugMode{false};
+    bool noWait{false};
+    bool showHelp{false};
+    int  timeoutSeconds{120};
+  };
+
+  enum class ProcessState
+  {
+    Alive,
+    Exited,
+    AccessDenied,
+  };
+
+  static void SetColor(ConsoleColor color)
+  {
+    static HANDLE hConsole = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hConsole && hConsole != INVALID_HANDLE_VALUE) {
+      SetConsoleTextAttribute(hConsole, static_cast<WORD>(color));
     }
   }
-  return false;
-}
 
-static bool IsPartialMatch(const wchar_t* exeName) noexcept
-{
-  // Never match the injector itself
-  if (_wcsicmp(exeName, INJECTOR_NAME_W) == 0 || ContainsCaseInsensitive(exeName, L"injector")) {
-    return false;
+  static void PrintLine(ConsoleColor color, std::string_view message)
+  {
+    SetColor(color);
+    std::cout << message << '\n';
+    SetColor(ConsoleColor::Default);
   }
 
-  std::wstring_view view(exeName);
-  return ContainsCaseInsensitive(view, L"pixel") && ContainsCaseInsensitive(view, L"gun")
-      && ContainsCaseInsensitive(view, L".exe");
-}
-
-ProcessResult FindGameProcess()
-{
-  ScopedHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-  if (!snapshot)
-    return {};
-
-  const DWORD     selfPid = GetCurrentProcessId();
-
-  PROCESSENTRY32W pe{};
-  pe.dwSize = sizeof(pe);
-
-  ProcessResult partialMatch;
-
-  if (Process32FirstW(snapshot.Get(), &pe)) {
-    do {
-      if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid)
-        continue;
-
-      if (IsExactMatch(pe.szExeFile)) {
-        return {pe.th32ProcessID, pe.szExeFile};
-      }
-
-      if (partialMatch.pid == 0 && IsPartialMatch(pe.szExeFile)) {
-        partialMatch = {pe.th32ProcessID, pe.szExeFile};
-      }
-    } while (Process32NextW(snapshot.Get(), &pe));
+  static std::string WideToUtf8(std::wstring_view wide)
+  {
+    if (wide.empty()) {
+      return {};
+    }
+    const int needed =
+      WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) {
+      return {};
+    }
+    std::string out(static_cast<size_t>(needed), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
+    return out;
   }
 
-  return partialMatch;
-}
+  static void PrintBanner()
+  {
+    const std::string          title      = std::string("PIXEL GUN 2 PC TRAINER v") + PROJECT_VERSION;
+    const size_t               innerWidth = std::max<size_t>(46, title.size() + 2);
+    const std::string          border(innerWidth, '-');
+    const std::string          titlePad(innerWidth - title.size(), ' ');
+    const std::string          emptyLine(innerWidth, ' ');
+    constexpr std::string_view kSub = "       DLL Injector";
+    const std::string          subPad(innerWidth > kSub.size() ? innerWidth - kSub.size() : 0, ' ');
 
-// Check if a module is loaded in the target process (handles transient ERROR_BAD_LENGTH during startup)
-bool IsModuleLoaded(DWORD pid, const wchar_t* moduleName, HMODULE* outModBase = nullptr)
-{
-  ScopedHandle snapshot;
-  for (int attempt = 0; attempt < 4; ++attempt) {
-    snapshot.Reset(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid));
-    if (snapshot)
-      break;
-    DWORD err = GetLastError();
-    if (err != ERROR_BAD_LENGTH && err != ERROR_PARTIAL_COPY)
+    SetColor(ConsoleColor::Purple);
+    std::cout << "\n"
+              << "    +" << border << "+\n"
+              << "    |" << title << titlePad << "|\n"
+              << "    |" << emptyLine << "|\n"
+              << "    |" << kSub << subPad << "|\n"
+              << "    +" << border << "+\n"
+              << std::endl;
+    SetColor(ConsoleColor::Default);
+  }
+
+  static bool ContainsCaseInsensitive(std::wstring_view haystack, std::wstring_view needle) noexcept
+  {
+    if (needle.empty() || haystack.size() < needle.size())
       return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    const size_t limit = haystack.size() - needle.size();
+    for (size_t i = 0; i <= limit; ++i) {
+      bool match = true;
+      for (size_t j = 0; j < needle.size(); ++j) {
+        if (std::towlower(haystack[i + j]) != std::towlower(needle[j])) {
+          match = false;
+          break;
+        }
+      }
+      if (match)
+        return true;
+    }
+    return false;
   }
 
-  if (!snapshot)
-    return false;
+  static constexpr std::array<const wchar_t*, 1> GAME_PROCESS_NAMES = {
+    L"Pixel Gun 2.exe",
+  };
 
-  MODULEENTRY32W me{};
-  me.dwSize = sizeof(me);
-
-  if (Module32FirstW(snapshot.Get(), &me)) {
-    do {
-      if (_wcsicmp(me.szModule, moduleName) == 0) {
-        if (outModBase) {
-          *outModBase = me.hModule;
-        }
+  static bool IsExactMatch(const wchar_t* exeName) noexcept
+  {
+    for (const wchar_t* name : GAME_PROCESS_NAMES) {
+      if (name && _wcsicmp(exeName, name) == 0) {
         return true;
       }
-    } while (Module32NextW(snapshot.Get(), &me));
-  }
-
-  return false;
-}
-
-// O(1) zero-allocation check whether a specific PID is still running
-bool IsProcessAlive(DWORD pid) noexcept
-{
-  if (pid == 0)
-    return false;
-
-  ScopedHandle hProc(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
-  if (!hProc) {
-    // Fallback for environments where SYNCHRONIZE is restricted
-    hProc.Reset(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
-    if (!hProc)
-      return false;
-  }
-
-  DWORD waitRes = WaitForSingleObject(hProc.Get(), 0);
-  if (waitRes == WAIT_TIMEOUT)
-    return true;
-
-  DWORD exitCode = 0;
-  if (GetExitCodeProcess(hProc.Get(), &exitCode)) {
-    return exitCode == STILL_ACTIVE;
-  }
-  return false;
-}
-
-// List all running processes (debug helper)
-void ListProcesses()
-{
-  ScopedHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
-  if (!snapshot)
-    return;
-
-  PROCESSENTRY32W pe{};
-  pe.dwSize = sizeof(pe);
-
-  SetColor(COLOR_YELLOW);
-  std::cout << "  [*] Listing all running processes:" << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  int count = 0;
-  if (Process32FirstW(snapshot.Get(), &pe)) {
-    do {
-      std::wcout << L"      PID " << pe.th32ProcessID << L": " << pe.szExeFile << std::endl;
-      count++;
-    } while (Process32NextW(snapshot.Get(), &pe));
-  }
-  std::cout << "  [*] Total: " << count << " processes" << std::endl;
-}
-
-// Inject DLL via LoadLibraryW
-bool InjectDLL(DWORD pid, const std::wstring& dllPath)
-{
-  constexpr DWORD kRequiredAccess =
-    PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ;
-
-  ScopedHandle hProcess(OpenProcess(kRequiredAccess, FALSE, pid));
-  if (!hProcess) {
-    // Fallback to PROCESS_ALL_ACCESS if Wine/OS mapping prefers it
-    hProcess.Reset(OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid));
-  }
-
-  if (!hProcess) {
-    DWORD err = GetLastError();
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to open process (error " << err << ")." << std::endl;
-    if (err == ERROR_ACCESS_DENIED) {
-      std::cout << "  [!] Access denied. Run as Administrator or in the same Wine prefix." << std::endl;
     }
-    SetColor(COLOR_DEFAULT);
     return false;
   }
 
-  SetColor(COLOR_CYAN);
-  std::cout << "  [*] Process opened successfully." << std::endl;
-  SetColor(COLOR_DEFAULT);
+  static bool IsPartialMatch(const wchar_t* exeName) noexcept
+  {
+    if (_wcsicmp(exeName, INJECTOR_NAME_W) == 0) {
+      return false;
+    }
 
-  // Allocate memory in target process for DLL path
-  const size_t pathSize  = (dllPath.length() + 1) * sizeof(wchar_t);
-  void*        remoteMem = VirtualAllocEx(hProcess.Get(), nullptr, pathSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-  if (!remoteMem) {
-    DWORD err = GetLastError();
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to allocate memory in target (error " << err << ")." << std::endl;
-    SetColor(COLOR_DEFAULT);
+    const std::wstring_view                           view(exeName);
+    static constexpr std::array<std::wstring_view, 6> kExcluded = {
+      L"injector", L"crash", L"updater", L"launcher", L"setup", L"uninstall",
+    };
+    for (std::wstring_view bad : kExcluded) {
+      if (ContainsCaseInsensitive(view, bad)) {
+        return false;
+      }
+    }
+
+    return ContainsCaseInsensitive(view, L"pixel") && ContainsCaseInsensitive(view, L"gun")
+        && ContainsCaseInsensitive(view, L".exe");
+  }
+
+  static ProcessResult FindGameProcess()
+  {
+    ScopedHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snapshot)
+      return {};
+
+    const DWORD     selfPid = GetCurrentProcessId();
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+
+    ProcessResult partialMatch;
+    if (Process32FirstW(snapshot.Get(), &pe)) {
+      do {
+        if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid)
+          continue;
+
+        if (IsExactMatch(pe.szExeFile)) {
+          return {pe.th32ProcessID, pe.szExeFile};
+        }
+
+        if (partialMatch.pid == 0 && IsPartialMatch(pe.szExeFile)) {
+          partialMatch = {pe.th32ProcessID, pe.szExeFile};
+        }
+      } while (Process32NextW(snapshot.Get(), &pe));
+    }
+
+    return partialMatch;
+  }
+
+  static bool IsModuleLoaded(DWORD pid, const wchar_t* moduleName)
+  {
+    ScopedHandle snapshot;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+      snapshot.Reset(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid));
+      if (snapshot)
+        break;
+      DWORD err = GetLastError();
+      if (err != ERROR_BAD_LENGTH && err != ERROR_PARTIAL_COPY)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+
+    if (!snapshot)
+      return false;
+
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+
+    if (Module32FirstW(snapshot.Get(), &me)) {
+      do {
+        if (_wcsicmp(me.szModule, moduleName) == 0) {
+          return true;
+        }
+      } while (Module32NextW(snapshot.Get(), &me));
+    }
+
     return false;
   }
 
-  // Write DLL path to target process
-  SIZE_T bytesWritten = 0;
-  if (
-    !WriteProcessMemory(hProcess.Get(), remoteMem, dllPath.c_str(), pathSize, &bytesWritten) || bytesWritten != pathSize
-  ) {
-    DWORD err = GetLastError();
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to write DLL path to target (error " << err << ")." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    VirtualFreeEx(hProcess.Get(), remoteMem, 0, MEM_RELEASE);
-    return false;
+  static ScopedHandle OpenProcessQuery(DWORD pid, bool& outHasSynchronize, DWORD& outErr) noexcept
+  {
+    outHasSynchronize = false;
+    outErr            = 0;
+    ScopedHandle hProc(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    if (hProc) {
+      outHasSynchronize = true;
+      return hProc;
+    }
+
+    hProc.Reset(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
+    if (!hProc) {
+      outErr = GetLastError();
+    }
+    return hProc;
   }
 
-  // Get LoadLibraryW address
-  HMODULE hKernel32   = GetModuleHandleW(L"kernel32.dll");
-  FARPROC loadLibrary = hKernel32 ? GetProcAddress(hKernel32, "LoadLibraryW") : nullptr;
-  if (!loadLibrary) {
-    DWORD err = GetLastError();
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to resolve LoadLibraryW (error " << err << ")." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    VirtualFreeEx(hProcess.Get(), remoteMem, 0, MEM_RELEASE);
-    return false;
+  static ProcessState CheckHandleState(HANDLE hProc, bool hasSynchronize) noexcept
+  {
+    if (!hProc) {
+      return ProcessState::Exited;
+    }
+
+    if (hasSynchronize) {
+      const DWORD waitRes = WaitForSingleObject(hProc, 0);
+      if (waitRes == WAIT_TIMEOUT)
+        return ProcessState::Alive;
+      if (waitRes == WAIT_OBJECT_0)
+        return ProcessState::Exited;
+    }
+
+    DWORD exitCode = 0;
+    if (GetExitCodeProcess(hProc, &exitCode)) {
+      return (exitCode == STILL_ACTIVE) ? ProcessState::Alive : ProcessState::Exited;
+    }
+    return ProcessState::Exited;
   }
 
-  // Create remote thread to call LoadLibraryW
-  ScopedHandle hThread(CreateRemoteThread(
-    hProcess.Get(), nullptr, 0, std::bit_cast<LPTHREAD_START_ROUTINE>(loadLibrary), remoteMem, 0, nullptr
-  ));
+  static ProcessState GetProcessState(DWORD pid) noexcept
+  {
+    if (pid == 0)
+      return ProcessState::Exited;
 
-  if (!hThread) {
-    DWORD err = GetLastError();
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to create remote thread (error " << err << ")." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    VirtualFreeEx(hProcess.Get(), remoteMem, 0, MEM_RELEASE);
-    return false;
+    bool         hasSync = false;
+    DWORD        err     = 0;
+    ScopedHandle hProc   = OpenProcessQuery(pid, hasSync, err);
+    if (!hProc) {
+      return (err == ERROR_ACCESS_DENIED) ? ProcessState::AccessDenied : ProcessState::Exited;
+    }
+    return CheckHandleState(hProc.Get(), hasSync);
   }
 
-  SetColor(COLOR_CYAN);
-  std::cout << "  [*] Remote thread created, waiting for DLL load..." << std::endl;
-  SetColor(COLOR_DEFAULT);
+  static void ListProcesses()
+  {
+    ScopedHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    if (!snapshot)
+      return;
 
-  // Wait for injection to complete
-  DWORD waitResult = WaitForSingleObject(hThread.Get(), 15000);
-  if (waitResult == WAIT_TIMEOUT) {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Timed out waiting for remote LoadLibraryW thread (15s)." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    // Do NOT call VirtualFreeEx while the remote thread is still executing and reading remoteMem!
-    return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+
+    PrintLine(ConsoleColor::Yellow, "  [*] Listing all running processes:");
+
+    int count = 0;
+    if (Process32FirstW(snapshot.Get(), &pe)) {
+      do {
+        std::cout << "      PID " << pe.th32ProcessID << ": " << WideToUtf8(pe.szExeFile) << '\n';
+        count++;
+      } while (Process32NextW(snapshot.Get(), &pe));
+    }
+    std::cout << "  [*] Total: " << count << " processes" << std::endl;
   }
 
-  // Thread has finished executing LoadLibraryW; safe to release remote path buffer
-  VirtualFreeEx(hProcess.Get(), remoteMem, 0, MEM_RELEASE);
+  static bool InjectDLL(DWORD pid, const std::wstring& dllPath)
+  {
+    constexpr DWORD kRequiredAccess =
+      PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ;
 
-  DWORD exitCode = 0;
-  GetExitCodeThread(hThread.Get(), &exitCode);
+    ScopedHandle hProcess(OpenProcess(kRequiredAccess, FALSE, pid));
+    if (!hProcess) {
+      hProcess.Reset(OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid));
+    }
 
-  // Note: On x86_64, GetExitCodeThread truncates the 64-bit HMODULE to 32 bits.
-  // Verify via module snapshot as well in case the low DWORD of the 64-bit base address is 0.
-  bool loaded = (exitCode != 0) || IsModuleLoaded(pid, DLL_NAME_W);
-  if (!loaded) {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] LoadLibraryW failed — DLL did not load in target." << std::endl;
-    std::cout << "  [!] Check that the DLL path is valid from the game's perspective." << std::endl;
-    SetColor(COLOR_DEFAULT);
+    if (!hProcess) {
+      const DWORD err = GetLastError();
+      PrintLine(ConsoleColor::Red, "  [!] Failed to open process (error " + std::to_string(err) + ").");
+      if (err == ERROR_ACCESS_DENIED) {
+        PrintLine(ConsoleColor::Red, "  [!] Access denied. Run as Administrator or in the same Wine prefix.");
+      }
+      return false;
+    }
+
+    BOOL selfWow64   = FALSE;
+    BOOL targetWow64 = FALSE;
+    if (
+      IsWow64Process(GetCurrentProcess(), &selfWow64) && IsWow64Process(hProcess.Get(), &targetWow64)
+      && selfWow64 != targetWow64
+    ) {
+      PrintLine(ConsoleColor::Red, "  [!] Target process architecture (x86 vs x64) does not match injector.");
+      return false;
+    }
+
+    PrintLine(ConsoleColor::Cyan, "  [*] Process opened successfully.");
+
+    const size_t pathSize = (dllPath.length() + 1) * sizeof(wchar_t);
+    void* remoteMem       = VirtualAllocEx(hProcess.Get(), nullptr, pathSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!remoteMem) {
+      PrintLine(
+        ConsoleColor::Red, "  [!] Failed to allocate memory in target (error " + std::to_string(GetLastError()) + ")."
+      );
+      return false;
+    }
+    ScopedRemoteAlloc remoteAlloc(hProcess.Get(), remoteMem);
+
+    SIZE_T            bytesWritten = 0;
+    if (
+      !WriteProcessMemory(hProcess.Get(), remoteMem, dllPath.c_str(), pathSize, &bytesWritten)
+      || bytesWritten != pathSize
+    ) {
+      PrintLine(
+        ConsoleColor::Red, "  [!] Failed to write DLL path to target (error " + std::to_string(GetLastError()) + ")."
+      );
+      return false;
+    }
+
+    HMODULE hKernel32   = GetModuleHandleW(L"kernel32.dll");
+    FARPROC loadLibrary = hKernel32 ? GetProcAddress(hKernel32, "LoadLibraryW") : nullptr;
+    if (!loadLibrary) {
+      PrintLine(
+        ConsoleColor::Red, "  [!] Failed to resolve LoadLibraryW (error " + std::to_string(GetLastError()) + ")."
+      );
+      return false;
+    }
+
+    ScopedHandle hThread(CreateRemoteThread(
+      hProcess.Get(), nullptr, 0, std::bit_cast<LPTHREAD_START_ROUTINE>(loadLibrary), remoteMem, 0, nullptr
+    ));
+    if (!hThread) {
+      PrintLine(
+        ConsoleColor::Red, "  [!] Failed to create remote thread (error " + std::to_string(GetLastError()) + ")."
+      );
+      return false;
+    }
+
+    PrintLine(ConsoleColor::Cyan, "  [*] Remote thread created, waiting for DLL load...");
+
+    const DWORD waitResult = WaitForSingleObject(hThread.Get(), 15000);
+    if (waitResult != WAIT_OBJECT_0) {
+      // Do NOT free remoteMem while the remote thread may still be executing and reading it.
+      remoteAlloc.Release();
+      if (waitResult == WAIT_TIMEOUT) {
+        PrintLine(ConsoleColor::Red, "  [!] Timed out waiting for remote LoadLibraryW thread (15s).");
+      }
+      else {
+        PrintLine(
+          ConsoleColor::Red, "  [!] WaitForSingleObject failed (result=" + std::to_string(waitResult)
+                               + ", error=" + std::to_string(GetLastError()) + ")."
+        );
+      }
+      return false;
+    }
+
+    remoteAlloc.Reset();
+
+    DWORD exitCode = 0;
+    GetExitCodeThread(hThread.Get(), &exitCode);
+
+    // On x86_64, GetExitCodeThread truncates the 64-bit HMODULE to 32 bits; verify via module snapshot too.
+    const bool loaded = (exitCode != 0) || IsModuleLoaded(pid, DLL_NAME_W);
+    if (!loaded) {
+      PrintLine(ConsoleColor::Red, "  [!] LoadLibraryW failed - DLL did not load in target.");
+      PrintLine(ConsoleColor::Red, "  [!] Check that the DLL path is valid from the game's perspective.");
+    }
+
+    return loaded;
   }
 
-  return loaded;
-}
+  static bool ParseArgs(int argc, char* argv[], CliOptions& opts)
+  {
+    for (int i = 1; i < argc; ++i) {
+      const std::string_view arg(argv[i]);
+      if (arg == "--help" || arg == "-h") {
+        opts.showHelp = true;
+        return true;
+      }
+      if (arg == "--debug" || arg == "-d") {
+        opts.debugMode = true;
+      }
+      else if (arg == "--no-wait" || arg == "-n") {
+        opts.noWait = true;
+      }
+      else if (arg == "--timeout" || arg == "-t") {
+        if (i + 1 >= argc) {
+          PrintLine(ConsoleColor::Red, "  [!] Missing value for " + std::string(arg) + ".");
+          return false;
+        }
+        const std::string_view val(argv[++i]);
+        int                    parsed = 0;
+        const auto [ptr, ec]          = std::from_chars(val.data(), val.data() + val.size(), parsed);
+        if (ec != std::errc{} || ptr != val.data() + val.size() || parsed < 1 || parsed > 3600) {
+          PrintLine(ConsoleColor::Red, "  [!] Invalid timeout (expected 1..3600 seconds): " + std::string(val));
+          return false;
+        }
+        opts.timeoutSeconds = parsed;
+      }
+      else {
+        PrintLine(ConsoleColor::Red, "  [!] Unknown argument: " + std::string(arg) + " (use --help)");
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static void PrintHelp()
+  {
+    std::cout << "  Usage: " << INJECTOR_NAME << " [options]\n"
+              << "    -d, --debug           List running processes while scanning\n"
+              << "    -n, --no-wait         Exit immediately without pausing\n"
+              << "    -t, --timeout <sec>   Wait timeout in seconds (1..3600, default: 120)\n"
+              << "    -h, --help            Show this help message\n";
+  }
+
+  static std::wstring ResolveExecutablePath()
+  {
+    std::wstring buf(MAX_PATH, L'\0');
+    while (buf.size() <= 32768) {
+      const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+      if (len == 0) {
+        return {};
+      }
+      if (len < buf.size()) {
+        buf.resize(len);
+        return buf;
+      }
+      if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+        return {};
+      }
+      buf.resize(buf.size() * 2);
+    }
+    return {};
+  }
+
+  static bool ResolveDllPath(const CliOptions& opts, std::filesystem::path& outDllPath)
+  {
+    const std::wstring exePath = ResolveExecutablePath();
+    if (exePath.empty()) {
+      PrintLine(ConsoleColor::Red, "  [!] Failed to resolve injector executable path.");
+      return false;
+    }
+
+    outDllPath = std::filesystem::path(exePath).parent_path() / DLL_NAME_W;
+    std::error_code ec;
+    if (!std::filesystem::exists(outDllPath, ec)) {
+      PrintLine(ConsoleColor::Red, std::string("  [!] ") + DLL_NAME + " not found!");
+      PrintLine(ConsoleColor::Red, std::string("  [!] Place ") + DLL_NAME + " next to the injector.");
+      if (!opts.noWait) {
+        std::cout << "\n  Press ENTER to exit..." << std::endl;
+        std::cin.get();
+      }
+      return false;
+    }
+
+    PrintLine(ConsoleColor::Green, std::string("  [+] Found ") + DLL_NAME);
+    std::cout << "  [*] DLL path: " << WideToUtf8(outDllPath.wstring()) << std::endl;
+    return true;
+  }
+
+  static ProcessResult WaitForGameProcess(const CliOptions& opts)
+  {
+    PrintLine(
+      ConsoleColor::Yellow, "  [*] Waiting for Pixel Gun 2 (timeout: " + std::to_string(opts.timeoutSeconds) + "s)..."
+    );
+    PrintLine(ConsoleColor::Yellow, "  [*] Scanning for: Pixel Gun 2.exe");
+
+    if (opts.debugMode) {
+      ListProcesses();
+    }
+
+    const auto start    = std::chrono::steady_clock::now();
+    const auto deadline = start + std::chrono::seconds(opts.timeoutSeconds);
+    int        nextLogS = 10;
+
+    while (true) {
+      ProcessResult gameProc = FindGameProcess();
+      if (gameProc.pid != 0) {
+        return gameProc;
+      }
+
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= deadline) {
+        PrintLine(
+          ConsoleColor::Red,
+          "  [!] Timed out waiting for Pixel Gun 2 after " + std::to_string(opts.timeoutSeconds) + "s."
+        );
+        return {};
+      }
+
+      const int elapsedS = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - start).count());
+      if (elapsedS >= nextLogS) {
+        PrintLine(
+          ConsoleColor::Yellow,
+          "  [*] Still waiting... (" + std::to_string(elapsedS) + "s / " + std::to_string(opts.timeoutSeconds) + "s)"
+        );
+        if (nextLogS == 30) {
+          PrintLine(ConsoleColor::Yellow, "  [*] Tip: If the game is running, try --debug flag to list processes.");
+        }
+        nextLogS += 10;
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+  }
+
+  static bool WaitForGameAssembly(DWORD pid, int timeoutSeconds)
+  {
+    PrintLine(ConsoleColor::Yellow, "  [*] Waiting for GameAssembly.dll...");
+
+    bool         hasSync = false;
+    DWORD        openErr = 0;
+    ScopedHandle hProc   = OpenProcessQuery(pid, hasSync, openErr);
+    if (!hProc && openErr == ERROR_ACCESS_DENIED) {
+      PrintLine(
+        ConsoleColor::Red, "  [!] Access denied querying game process. Run as Administrator or in the same Wine prefix."
+      );
+      return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds);
+    while (!IsModuleLoaded(pid, L"GameAssembly.dll")) {
+      if (hProc) {
+        if (CheckHandleState(hProc.Get(), hasSync) == ProcessState::Exited) {
+          PrintLine(ConsoleColor::Red, "  [!] Game process exited before GameAssembly.dll loaded.");
+          return false;
+        }
+      }
+      else if (GetProcessState(pid) == ProcessState::Exited) {
+        PrintLine(ConsoleColor::Red, "  [!] Game process exited before GameAssembly.dll loaded.");
+        return false;
+      }
+
+      if (std::chrono::steady_clock::now() >= deadline) {
+        PrintLine(ConsoleColor::Red, "  [!] Timed out waiting for GameAssembly.dll to load.");
+        return false;
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+
+    return true;
+  }
+}  // namespace pg2_injector
 
 int main(int argc, char* argv[])
 {
   SetConsoleOutputCP(CP_UTF8);
   SetConsoleCP(CP_UTF8);
-
   SetConsoleTitleW(L"PG2 Trainer Injector");
-  PrintBanner();
 
-  bool debugMode      = false;
-  bool noWait         = false;
-  int  timeoutSeconds = 120;
+  pg2_injector::PrintBanner();
 
-  int  i              = 1;
-  while (i < argc) {
-    std::string_view arg(argv[i]);
-    if (arg == "--debug" || arg == "-d") {
-      debugMode = true;
-      i++;
-    }
-    else if (arg == "--no-wait" || arg == "-n") {
-      noWait = true;
-      i++;
-    }
-    else if ((arg == "--timeout" || arg == "-t") && i + 1 < argc) {
-      int parsed = std::atoi(argv[++i]);
-      if (parsed > 0) {
-        timeoutSeconds = parsed;
-      }
-      i++;
-    }
-    else {
-      i++;
-    }
-  }
-
-  // Find DLL path (same directory as injector)
-  wchar_t exePath[MAX_PATH]{};
-  DWORD   pathLen = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-  if (pathLen == 0 || pathLen >= MAX_PATH) {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Failed to resolve injector executable path." << std::endl;
-    SetColor(COLOR_DEFAULT);
+  pg2_injector::CliOptions opts{};
+  if (!pg2_injector::ParseArgs(argc, argv, opts)) {
     return 1;
   }
-
-  std::filesystem::path dllPath = std::filesystem::path(exePath).parent_path() / DLL_NAME_W;
-
-  std::error_code       ec;
-  if (!std::filesystem::exists(dllPath, ec)) {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] " << DLL_NAME << " not found!" << std::endl;
-    std::cout << "  [!] Place " << DLL_NAME << " next to the injector." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    if (!noWait) {
-      std::cout << "\n  Press ENTER to exit..." << std::endl;
-      std::cin.get();
-    }
-    return 1;
-  }
-
-  SetColor(COLOR_GREEN);
-  std::cout << "  [+] Found " << DLL_NAME << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  std::wcout << L"  [*] DLL path: " << dllPath.wstring() << std::endl;
-
-  // Wait for game process
-  SetColor(COLOR_YELLOW);
-  std::cout << "  [*] Waiting for Pixel Gun 2 (timeout: " << timeoutSeconds << "s)..." << std::endl;
-  std::cout << "  [*] Scanning for: Pixel Gun 2.exe" << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  if (debugMode) {
-    ListProcesses();
-  }
-
-  ProcessResult gameProc;
-  int           waitCount = 0;
-  while (gameProc.pid == 0) {
-    gameProc = FindGameProcess();
-    if (gameProc.pid == 0) {
-      if (waitCount >= timeoutSeconds) {
-        SetColor(COLOR_RED);
-        std::cout << "  [!] Timed out waiting for Pixel Gun 2 after " << timeoutSeconds << "s." << std::endl;
-        SetColor(COLOR_DEFAULT);
-        return 1;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-      waitCount++;
-      if (waitCount % 10 == 0) {
-        SetColor(COLOR_YELLOW);
-        std::cout << "  [*] Still waiting... (" << waitCount << "s / " << timeoutSeconds << "s)" << std::endl;
-        if (waitCount == 30) {
-          std::cout << "  [*] Tip: If the game is running, try --debug flag to list processes." << std::endl;
-        }
-        SetColor(COLOR_DEFAULT);
-      }
-    }
-  }
-
-  SetColor(COLOR_GREEN);
-  std::cout << "  [+] Found game process (PID: " << gameProc.pid << ")" << std::endl;
-  std::wcout << L"  [+] Matched process name: " << gameProc.matchedName << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  // Wait for GameAssembly.dll to load (IL2CPP runtime)
-  SetColor(COLOR_YELLOW);
-  std::cout << "  [*] Waiting for GameAssembly.dll..." << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  int moduleChecks = 0;
-  while (!IsModuleLoaded(gameProc.pid, L"GameAssembly.dll")) {
-    if (!IsProcessAlive(gameProc.pid)) {
-      SetColor(COLOR_RED);
-      std::cout << "  [!] Game process exited before GameAssembly.dll loaded." << std::endl;
-      SetColor(COLOR_DEFAULT);
-      return 1;
-    }
-    if (++moduleChecks > 240) {  // 120 seconds (240 * 500ms)
-      SetColor(COLOR_RED);
-      std::cout << "  [!] Timed out waiting for GameAssembly.dll to load." << std::endl;
-      SetColor(COLOR_DEFAULT);
-      return 1;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-  }
-
-  SetColor(COLOR_GREEN);
-  std::cout << "  [+] GameAssembly.dll loaded" << std::endl;
-  SetColor(COLOR_DEFAULT);
-
-  // Wait a bit for IL2CPP to fully initialize
-  SetColor(COLOR_YELLOW);
-  std::cout << "  [*] Waiting for IL2CPP initialization (3s)..." << std::endl;
-  SetColor(COLOR_DEFAULT);
-  std::this_thread::sleep_for(std::chrono::seconds(3));
-
-  if (!IsProcessAlive(gameProc.pid)) {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Game process exited during initialization." << std::endl;
-    SetColor(COLOR_DEFAULT);
-    return 1;
-  }
-
-  // Check if trainer is already injected
-  if (IsModuleLoaded(gameProc.pid, DLL_NAME_W)) {
-    SetColor(COLOR_YELLOW);
-    std::cout << "  [!] Trainer is already injected!" << std::endl;
-    SetColor(COLOR_DEFAULT);
+  if (opts.showHelp) {
+    pg2_injector::PrintHelp();
     return 0;
   }
 
-  // Inject
-  SetColor(COLOR_CYAN);
-  std::cout << "  [*] Injecting " << DLL_NAME << "..." << std::endl;
-  SetColor(COLOR_DEFAULT);
+  std::filesystem::path dllPath;
+  if (!pg2_injector::ResolveDllPath(opts, dllPath)) {
+    return 1;
+  }
 
-  std::wstring fullDllPath = dllPath.wstring();
-  bool         injected    = InjectDLL(gameProc.pid, fullDllPath);
+  const pg2_injector::ProcessResult gameProc = pg2_injector::WaitForGameProcess(opts);
+  if (gameProc.pid == 0) {
+    return 1;
+  }
+
+  pg2_injector::PrintLine(
+    pg2_injector::ConsoleColor::Green, "  [+] Found game process (PID: " + std::to_string(gameProc.pid) + ")"
+  );
+  pg2_injector::PrintLine(
+    pg2_injector::ConsoleColor::Green, "  [+] Matched process name: " + pg2_injector::WideToUtf8(gameProc.matchedName)
+  );
+
+  if (!pg2_injector::WaitForGameAssembly(gameProc.pid, opts.timeoutSeconds)) {
+    return 1;
+  }
+
+  pg2_injector::PrintLine(pg2_injector::ConsoleColor::Green, "  [+] GameAssembly.dll loaded");
+  pg2_injector::PrintLine(pg2_injector::ConsoleColor::Yellow, "  [*] Waiting for IL2CPP initialization (3s)...");
+  std::this_thread::sleep_for(std::chrono::seconds(3));
+
+  const pg2_injector::ProcessState state = pg2_injector::GetProcessState(gameProc.pid);
+  if (state == pg2_injector::ProcessState::AccessDenied) {
+    pg2_injector::PrintLine(
+      pg2_injector::ConsoleColor::Red,
+      "  [!] Access denied querying game process. Run as Administrator or in the same Wine prefix."
+    );
+    return 1;
+  }
+  if (state == pg2_injector::ProcessState::Exited) {
+    pg2_injector::PrintLine(pg2_injector::ConsoleColor::Red, "  [!] Game process exited during initialization.");
+    return 1;
+  }
+
+  if (pg2_injector::IsModuleLoaded(gameProc.pid, DLL_NAME_W)) {
+    pg2_injector::PrintLine(pg2_injector::ConsoleColor::Yellow, "  [!] Trainer is already injected!");
+    return 0;
+  }
+
+  pg2_injector::PrintLine(pg2_injector::ConsoleColor::Cyan, std::string("  [*] Injecting ") + DLL_NAME + "...");
+
+  const bool injected = pg2_injector::InjectDLL(gameProc.pid, dllPath.wstring());
   if (injected) {
-    SetColor(COLOR_GREEN);
-    std::cout << "  [+] Injection successful!" << std::endl;
-    std::cout << "  [+] Press INSERT in-game to toggle menu" << std::endl;
-    std::cout << "  [+] Press END to unload trainer" << std::endl;
-    SetColor(COLOR_DEFAULT);
+    pg2_injector::PrintLine(pg2_injector::ConsoleColor::Green, "  [+] Injection successful!");
+    pg2_injector::PrintLine(pg2_injector::ConsoleColor::Green, "  [+] Press INSERT in-game to toggle menu");
   }
   else {
-    SetColor(COLOR_RED);
-    std::cout << "  [!] Injection failed!" << std::endl;
-    std::cout << "  [!] Make sure you are running in the same Wine/Proton prefix as the game." << std::endl;
-    std::cout << "  [!] On Linux, use: protontricks -c 'wine " << INJECTOR_NAME << "' 3456950" << std::endl;
-    SetColor(COLOR_DEFAULT);
+    pg2_injector::PrintLine(pg2_injector::ConsoleColor::Red, "  [!] Injection failed!");
+    pg2_injector::PrintLine(
+      pg2_injector::ConsoleColor::Red, "  [!] Make sure you are running in the same Wine/Proton prefix as the game."
+    );
+    pg2_injector::PrintLine(
+      pg2_injector::ConsoleColor::Red,
+      std::string("  [!] On Linux, use: protontricks -c 'wine ") + INJECTOR_NAME + "' 3456950"
+    );
   }
 
-  if (!noWait) {
+  if (!opts.noWait) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
   }
   return injected ? 0 : 1;

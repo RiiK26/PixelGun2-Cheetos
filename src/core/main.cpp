@@ -24,9 +24,7 @@
 
 #include <MinHook.h>
 #include <windows.h>
-#include <chrono>
-#include <string>
-#include <thread>
+#include <atomic>
 
 static void PopulateMenuFromRegistry()
 {
@@ -71,13 +69,34 @@ static void RenderAllOverlays(ImDrawList* drawList, float screenWidth, float scr
   Weapon::RenderOverlay(drawList, screenWidth, screenHeight);
 }
 
+static std::atomic<bool> g_shutdownDone{false};
+
+static void              ShutdownAll()
+{
+  if (g_shutdownDone.exchange(true))
+    return;
+
+  Logger::Log("[MAIN] Unloading...");
+  RendererHook::SetOverlayCallback(nullptr);
+  Visual::EspShared::SetSnapshotConsumer(nullptr);
+  MH_DisableHook(MH_ALL_HOOKS);
+  Weapon::Shutdown();
+  Visual::Shutdown();
+  RendererHook::Shutdown();
+  Menu::Shutdown();
+  MH_Uninitialize();
+  Logger::Shutdown();
+}
+
 static DWORD WINAPI MainThread(LPVOID lpParam)
 {
   auto* hModule = static_cast<HMODULE>(lpParam);
+  Logger::Init(hModule);
   Logger::Log("[MAIN] MainThread started.");
 
-  char dllPathBuf[MAX_PATH]{};
-  if (GetModuleFileNameA(hModule, dllPathBuf, MAX_PATH) > 0) {
+  char        dllPathBuf[MAX_PATH]{};
+  const DWORD pathLen = GetModuleFileNameA(hModule, dllPathBuf, MAX_PATH);
+  if (pathLen > 0 && pathLen < MAX_PATH) {
     Config::SetConfigPath(dllPathBuf);
   }
 
@@ -106,52 +125,49 @@ static DWORD WINAPI MainThread(LPVOID lpParam)
     return 1;
   }
 
-  IL2CPP::Init();
+  if (!IL2CPP::Init()) {
+    Logger::Log("[MAIN] Warning: IL2CPP::Init() failed; using AOB/static RVA fallbacks.");
+  }
 
   const bool visualOk = Visual::Init();
   const bool weaponOk = Weapon::Init();
   if (visualOk && weaponOk) {
-    Visual::EspShared::SetSnapshotConsumer(Weapon::Aimbot::IsEnabled);
+    Visual::EspShared::SetSnapshotConsumer([]() -> Visual::EspShared::SnapshotRequest {
+      if (!Weapon::Aimbot::IsEnabled())
+        return {};
+      const bool vis  = Weapon::Aimbot::IsVisCheckEnabled();
+      const bool body = Weapon::Aimbot::TargetsBody();
+      return {true, vis && !body, vis && body};
+    });
   }
   if (visualOk || weaponOk) {
     RendererHook::SetOverlayCallback(RenderAllOverlays);
   }
 
-  MH_EnableHook(MH_ALL_HOOKS);
-  Logger::Log("[MAIN] initialized. Press END to unload.");
-
-  // Wait for unload key (END)
-  while (true) {
-    if (GetAsyncKeyState(VK_END) & 1)
-      break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const MH_STATUS mhStatus = MH_EnableHook(MH_ALL_HOOKS);
+  if (mhStatus != MH_OK) {
+    Logger::Log("[MAIN] Failed to enable hooks (%d).", static_cast<int>(mhStatus));
+    ShutdownAll();
+    FreeLibraryAndExitThread(hModule, 1);
+    return 1;
   }
 
-  Logger::Log("[MAIN] Unloading...");
-  RendererHook::SetOverlayCallback(nullptr);
-  Visual::EspShared::SetSnapshotConsumer(nullptr);
-  Weapon::Shutdown();
-  Visual::Shutdown();
-  RendererHook::Shutdown();
-  Menu::Shutdown();
-  MH_DisableHook(MH_ALL_HOOKS);
-  MH_Uninitialize();
-  Logger::Shutdown();
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
-  FreeLibraryAndExitThread(hModule, 0);
+  Logger::Log("[MAIN] Initialized.");
   return 0;
 }
 
-BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID /*reserved*/)
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved)
 {
   if (reason == DLL_PROCESS_ATTACH) {
     DisableThreadLibraryCalls(hModule);
-    Logger::Init(hModule);
-    Logger::Log("[MAIN] DLL_PROCESS_ATTACH received.");
-    if (HANDLE hThread = CreateThread(nullptr, 0, MainThread, hModule, 0, nullptr)) {
-      CloseHandle(hThread);
+    HANDLE hThread = CreateThread(nullptr, 0, MainThread, hModule, 0, nullptr);
+    if (!hThread) {
+      return FALSE;
     }
+    CloseHandle(hThread);
+  }
+  else if (reason == DLL_PROCESS_DETACH && reserved == nullptr) {
+    ShutdownAll();
   }
   return TRUE;
 }

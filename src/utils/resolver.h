@@ -17,6 +17,12 @@
 
 #include <cstdint>
 
+#ifdef ENABLE_DEBUG_LOG
+  #define PG2_DEBUG_STR(s) (s)
+#else
+  #define PG2_DEBUG_STR(s) nullptr
+#endif
+
 namespace Resolver
 {
   enum class Tier
@@ -61,7 +67,6 @@ namespace Resolver
     explicit  operator bool() const { return address != 0; }
   };
 
-  const char*   TierToString(Tier tier);
   ResolveResult ResolveMethod(const MethodSpec& spec);
   int32_t       ResolveFieldOffset(const FieldSpec& spec);
 }  // namespace Resolver

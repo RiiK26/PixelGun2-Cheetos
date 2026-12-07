@@ -18,6 +18,7 @@
 #include "../../utils/settings_registry.h"
 
 #include <imgui.h>
+#include <atomic>
 
 namespace Visual::NameEsp
 {
@@ -29,15 +30,15 @@ namespace Visual::NameEsp
     group.AddBool("esp_name", "ESP Name", &g_enabled);
   }
 
-  void Shutdown() { g_enabled = false; }
+  void Shutdown() { std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed); }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
 
   void Render(
     ImDrawList* drawList, float screenWidth, float screenHeight, const std::vector<EspShared::PlayerSnapshot>& players
   )
   {
-    if (!g_enabled || !drawList) {
+    if (!IsEnabled() || !drawList) {
       return;
     }
 
@@ -45,21 +46,18 @@ namespace Visual::NameEsp
     constexpr ImU32 kTextColor    = IM_COL32(255, 255, 255, 255);
 
     for (const auto& p : players) {
-      if (p.name[0] == '\0' || p.maxVx < 0.0f || p.minVx > 1.0f || p.maxVy < 0.0f || p.minVy > 1.0f) {
+      if (p.name[0] == '\0') {
         continue;
       }
 
-      const float topY      = (1.0f - p.maxVy) * screenHeight;
-      const float bottomY   = (1.0f - p.minVy) * screenHeight;
-      const float boxHeight = bottomY - topY;
-      if (boxHeight < 2.0f) {
+      EspShared::ScreenBox box{};
+      if (!EspShared::ComputeScreenBox(p, screenWidth, screenHeight, box)) {
         continue;
       }
 
-      const float  centerX  = ((p.minVx + p.maxVx) * 0.5f) * screenWidth;
       const ImVec2 textSize = ImGui::CalcTextSize(p.name);
-      const float  textX    = centerX - textSize.x * 0.5f;
-      const float  textY    = topY - textSize.y - 3.0f;
+      const float  textX    = box.centerX - textSize.x * 0.5f;
+      const float  textY    = box.top - textSize.y - 3.0f;
 
       drawList->AddText(ImVec2(textX + 1.0f, textY + 1.0f), kOutlineColor, p.name);
       drawList->AddText(ImVec2(textX, textY), kTextColor, p.name);

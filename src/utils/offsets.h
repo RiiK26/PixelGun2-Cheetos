@@ -26,7 +26,7 @@ namespace fields
   inline constexpr const char* kPlayerVisuals_CurrentHitboxSet   = "_currentHitboxSet";
   inline constexpr const char* kPlayerVisuals_RenderedAliveState = "_renderedAliveState";
   inline constexpr const char* kPlayerStanding_Profile           = "<Profile>k__BackingField";
-  inline constexpr const char* kParticipantProfile_Name          = "<Name>k__BackingField";
+  inline constexpr const char* kHitboxSet_AimAssistHeadHitbox    = "AimAssistHeadHitbox";
 }  // namespace fields
 
 namespace offsets
@@ -86,7 +86,7 @@ namespace RVA
 
 namespace signatures
 {
-  // Tier 1 AOB byte patterns (verified unique in release GameAssembly.dll build 26920624)
+  // Tier 1 AOB byte patterns (verified unique in release GameAssembly.dll build 26948004)
   inline constexpr const char* kPlayerVisuals_Present =
     "48 89 5C 24 10 48 89 4C 24 08 56 57 41 56 48 81 EC E0 00 00 00 0F 29 B4 24 D0 00 00 00 48 8B F9 80 3D ? ? ? ? 00 "
     "75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6";

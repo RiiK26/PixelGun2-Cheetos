@@ -30,9 +30,6 @@ namespace RendererHook
   // Releases all Direct3D 11 / Direct3D 12 ImGui backends and graphics resources.
   void Shutdown();
 
-  // Returns true if renderer Present detours were successfully installed.
-  bool IsHookInstalled();
-
   // Registers an optional callback invoked every frame on the background draw list.
   void SetOverlayCallback(OverlayCallback callback);
 }  // namespace RendererHook

@@ -18,6 +18,7 @@
 #include "../../utils/settings_registry.h"
 
 #include <imgui.h>
+#include <atomic>
 
 namespace Visual::BoxEsp
 {
@@ -29,15 +30,15 @@ namespace Visual::BoxEsp
     group.AddBool("esp_box", "ESP Box", &g_enabled);
   }
 
-  void Shutdown() { g_enabled = false; }
+  void Shutdown() { std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed); }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
 
   void Render(
     ImDrawList* drawList, float screenWidth, float screenHeight, const std::vector<EspShared::PlayerSnapshot>& players
   )
   {
-    if (!g_enabled || !drawList) {
+    if (!IsEnabled() || !drawList) {
       return;
     }
 
@@ -46,21 +47,13 @@ namespace Visual::BoxEsp
     constexpr ImU32 kOutlineColor  = IM_COL32(0, 0, 0, 200);
 
     for (const auto& p : players) {
-      if (p.maxVx < 0.0f || p.minVx > 1.0f || p.maxVy < 0.0f || p.minVy > 1.0f) {
+      EspShared::ScreenBox box{};
+      if (!EspShared::ComputeScreenBox(p, screenWidth, screenHeight, box)) {
         continue;
       }
 
-      const float topY      = (1.0f - p.maxVy) * screenHeight;
-      const float bottomY   = (1.0f - p.minVy) * screenHeight;
-      const float boxHeight = bottomY - topY;
-      if (boxHeight < 2.0f) {
-        continue;
-      }
-
-      const float  centerX  = ((p.minVx + p.maxVx) * 0.5f) * screenWidth;
-      const float  boxWidth = boxHeight * 0.55f;
-      const ImVec2 topLeft(centerX - boxWidth * 0.5f, topY);
-      const ImVec2 bottomRight(centerX + boxWidth * 0.5f, bottomY);
+      const ImVec2 topLeft(box.left, box.top);
+      const ImVec2 bottomRight(box.right, box.bottom);
       const ImU32  color = p.isEnemy ? kEnemyColor : kTeammateColor;
 
       drawList->AddRect(

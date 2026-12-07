@@ -20,7 +20,8 @@
 
 namespace Resolver
 {
-  const char* TierToString(Tier tier)
+#ifdef ENABLE_DEBUG_LOG
+  static const char* TierToString(Tier tier)
   {
     switch (tier) {
     case Tier::AOB :
@@ -33,6 +34,9 @@ namespace Resolver
       return "None";
     }
   }
+#else
+  [[maybe_unused]] static constexpr const char* TierToString(Tier) { return ""; }
+#endif
 
   ResolveResult ResolveMethod(const MethodSpec& spec)
   {

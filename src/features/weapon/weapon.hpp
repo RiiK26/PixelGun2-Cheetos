@@ -31,6 +31,8 @@ namespace Weapon
     bool Init();
     void Shutdown();
     bool IsEnabled();
+    bool IsVisCheckEnabled();
+    bool TargetsBody();
     void UpdateAndRender(ImDrawList* drawList, float screenWidth, float screenHeight);
   }  // namespace Aimbot
 }  // namespace Weapon

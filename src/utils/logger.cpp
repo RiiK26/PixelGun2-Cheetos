@@ -17,16 +17,25 @@
 
 #ifdef ENABLE_DEBUG_LOG
 
+  #include <atomic>
   #include <cstdarg>
   #include <cstdio>
+  #include <cstring>
   #include <mutex>
   #include <string>
 
 namespace Logger
 {
-  static std::mutex  g_logMutex;
-  static FILE*       g_logFile   = nullptr;
-  static PVOID       g_vehHandle = nullptr;
+  static std::mutex         g_logMutex;
+  static FILE*              g_logFile   = nullptr;
+  static PVOID              g_vehHandle = nullptr;
+  static std::atomic<FILE*> g_crashLogFile{nullptr};
+  static std::atomic_flag   g_inCrashHandler = ATOMIC_FLAG_INIT;
+
+  struct CrashHandlerGuard
+  {
+    ~CrashHandlerGuard() { g_inCrashHandler.clear(std::memory_order_release); }
+  };
 
   static LONG WINAPI CrashVectoredHandler(EXCEPTION_POINTERS* ep)
   {
@@ -34,7 +43,12 @@ namespace Logger
       return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (g_inCrashHandler.test_and_set(std::memory_order_acq_rel)) {
+      return EXCEPTION_CONTINUE_SEARCH;
+    }
+    CrashHandlerGuard guard{};
+
+    const DWORD       code = ep->ExceptionRecord->ExceptionCode;
     // Ignore benign / non-fatal exceptions (C++ EH, MSVC thread naming, breakpoints, RPC)
     if (
       code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION
@@ -44,10 +58,11 @@ namespace Logger
       return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    void*     addr              = ep->ExceptionRecord->ExceptionAddress;
-    HMODULE   mod               = nullptr;
-    char      modName[MAX_PATH] = "unknown";
-    uintptr_t rva               = 0;
+    void*       addr = ep->ExceptionRecord->ExceptionAddress;
+    HMODULE     mod  = nullptr;
+    static char s_modName[MAX_PATH];
+    std::strcpy(s_modName, "unknown");
+    uintptr_t rva = 0;
     if (
       GetModuleHandleExA(
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -55,26 +70,28 @@ namespace Logger
       )
       && mod
     ) {
-      GetModuleFileNameA(mod, modName, MAX_PATH);
+      GetModuleFileNameA(mod, s_modName, MAX_PATH);
       rva = reinterpret_cast<uintptr_t>(addr) - reinterpret_cast<uintptr_t>(mod);
     }
 
     const auto* ctx = ep->ContextRecord;
-    char        buf[1024];
+    static char s_buf[1024];
     std::snprintf(
-      buf, sizeof(buf),
+      s_buf, sizeof(s_buf),
       "[CRASH] Exception 0x%08lX at %p (%s + 0x%llX) | RIP=%llX RSP=%llX RAX=%llX RCX=%llX RDX=%llX R8=%llX R9=%llX\n",
-      static_cast<unsigned long>(code), addr, modName, static_cast<unsigned long long>(rva),
+      static_cast<unsigned long>(code), addr, s_modName, static_cast<unsigned long long>(rva),
       static_cast<unsigned long long>(ctx->Rip), static_cast<unsigned long long>(ctx->Rsp),
       static_cast<unsigned long long>(ctx->Rax), static_cast<unsigned long long>(ctx->Rcx),
       static_cast<unsigned long long>(ctx->Rdx), static_cast<unsigned long long>(ctx->R8),
       static_cast<unsigned long long>(ctx->R9)
     );
 
-    OutputDebugStringA(buf);
-    if (g_logFile) {
-      std::fputs(buf, g_logFile);
-      std::fflush(g_logFile);
+    OutputDebugStringA(s_buf);
+    if (code != EXCEPTION_STACK_OVERFLOW) {
+      if (FILE* logFile = g_crashLogFile.load(std::memory_order_acquire)) {
+        std::fputs(s_buf, logFile);
+        std::fflush(logFile);
+      }
     }
 
     return EXCEPTION_CONTINUE_SEARCH;
@@ -101,6 +118,7 @@ namespace Logger
     }
 
     g_logFile = std::fopen(logPath.c_str(), "w");
+    g_crashLogFile.store(g_logFile, std::memory_order_release);
     if (!g_vehHandle) {
       g_vehHandle = AddVectoredExceptionHandler(1, CrashVectoredHandler);
     }
@@ -135,6 +153,10 @@ namespace Logger
     if (g_vehHandle) {
       RemoveVectoredExceptionHandler(g_vehHandle);
       g_vehHandle = nullptr;
+    }
+    g_crashLogFile.store(nullptr, std::memory_order_release);
+    while (g_inCrashHandler.test(std::memory_order_acquire)) {
+      Sleep(0);
     }
     if (g_logFile) {
       std::fclose(g_logFile);

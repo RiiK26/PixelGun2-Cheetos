@@ -26,11 +26,11 @@
 
 namespace Config
 {
-  std::string       configPath;
+  static std::string s_configPath;
 
-  static std::mutex s_configMutex;
+  static std::mutex  s_configMutex;
 
-  static bool       HasPersistentEntries(const SettingsRegistry::SettingGroup& group)
+  static bool        HasPersistentEntries(const SettingsRegistry::SettingGroup& group)
   {
     if (group.iniSection.empty())
       return false;
@@ -53,24 +53,25 @@ namespace Config
 
   void SetConfigPath(const std::string& dllPath)
   {
-    size_t lastSlash = dllPath.find_last_of("\\/");
+    std::lock_guard<std::mutex> lock(s_configMutex);
+    size_t                      lastSlash = dllPath.find_last_of("\\/");
     if (lastSlash != std::string::npos)
-      configPath = dllPath.substr(0, lastSlash + 1) + "featureconfig.txt";
+      s_configPath = dllPath.substr(0, lastSlash + 1) + "featureconfig.txt";
     else
-      configPath = "featureconfig.txt";
+      s_configPath = "featureconfig.txt";
   }
 
   void Save()
   {
     std::lock_guard<std::mutex> lock(s_configMutex);
-    if (configPath.empty())
+    if (s_configPath.empty())
       return;
 
-    std::ofstream file(configPath);
+    std::ofstream file(s_configPath);
     if (!file.is_open())
       return;
 
-    file << "# Pixel Gun 2 Config\n\n";
+    file << "# Pixel Gun 2 Feature Config\n\n";
 
     for (const auto& group : SettingsRegistry::GetGroups()) {
       if (!HasPersistentEntries(group))
@@ -111,10 +112,10 @@ namespace Config
   void Load()
   {
     std::lock_guard<std::mutex> lock(s_configMutex);
-    if (configPath.empty())
+    if (s_configPath.empty())
       return;
 
-    std::ifstream file(configPath);
+    std::ifstream file(s_configPath);
     if (!file.is_open())
       return;
 
@@ -200,11 +201,17 @@ namespace Config
         case SettingsRegistry::SettingType::Float :
           if (auto* const ptr = std::get_if<float*>(&entry.target); ptr && *ptr) {
             parseFloat(fullKey, **ptr);
+            if (entry.fMin <= entry.fMax) {
+              **ptr = std::clamp(**ptr, entry.fMin, entry.fMax);
+            }
           }
           break;
         case SettingsRegistry::SettingType::Int :
           if (auto* const ptr = std::get_if<int*>(&entry.target); ptr && *ptr) {
             parseInt(fullKey, **ptr);
+            if (entry.iMin <= entry.iMax) {
+              **ptr = std::clamp(**ptr, entry.iMin, entry.iMax);
+            }
           }
           break;
         case SettingsRegistry::SettingType::Choice :

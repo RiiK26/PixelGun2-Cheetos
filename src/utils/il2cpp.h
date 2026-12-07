@@ -24,9 +24,6 @@ namespace IL2CPP
   bool      IsInitialized();
   HMODULE   GetGameAssembly();
 
-  // Finds an Il2CppClass* by assembly (nullptr/"" searches all assemblies), namespace, and class name.
-  void*     FindClass(const char* assemblyName, const char* namespaze, const char* className);
-
   // Resolves the native method pointer (MethodInfo::methodPointer) for a class method.
   // Pass argCount = -1 to match any parameter count.
   uintptr_t FindMethod(

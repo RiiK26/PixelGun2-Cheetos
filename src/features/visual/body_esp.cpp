@@ -21,6 +21,9 @@
 #include "../../utils/settings_registry.h"
 
 #include <MinHook.h>
+#include <windows.h>
+
+#include <atomic>
 #include <cstdint>
 #include <unordered_map>
 
@@ -56,38 +59,59 @@ namespace Visual::BodyEsp
   using PlayerVisuals_ApplyVisualEffect_t                           = void (*)(void* self, TypeVisualEffects effect);
   using PlayerVisuals_RemoveVisualEffect_t                          = void (*)(void* self, TypeVisualEffects effect);
 
-  static bool                                             g_enabled = false;  // esp body enable off by default
+  static bool                                             g_enabled = false;
+  static std::atomic<bool>                                g_shuttingDown{false};
+  static std::atomic<int>                                 g_inFlightHooks{0};
   static PlayerVisuals_ApplyVisualEffect_t                g_fnApplyVisualEffect    = nullptr;
   static PlayerVisuals_RemoveVisualEffect_t               g_fnRemoveVisualEffect   = nullptr;
   static PlayerVisuals_RemoveVisualEffect_t               g_origRemoveVisualEffect = nullptr;
   static std::unordered_map<uintptr_t, TypeVisualEffects> g_appliedXray;
-  static bool                                             g_inInternalEffectChange = false;
+  static int                                              g_internalEffectDepth = 0;
 
-  static void                                             ClearBodyEffectIfApplied(void* playerVisuals, uintptr_t key)
+  struct HookCallGuard
   {
+    HookCallGuard() { g_inFlightHooks.fetch_add(1, std::memory_order_acq_rel); }
+    ~HookCallGuard() { g_inFlightHooks.fetch_sub(1, std::memory_order_release); }
+  };
+
+  struct InternalEffectGuard
+  {
+    InternalEffectGuard() { ++g_internalEffectDepth; }
+    ~InternalEffectGuard() { --g_internalEffectDepth; }
+  };
+
+  static void ClearBodyEffectIfApplied(void* playerVisuals, uintptr_t key)
+  {
+    if (g_appliedXray.empty()) {
+      return;
+    }
+
     auto it = g_appliedXray.find(key);
     if (it == g_appliedXray.end()) {
       return;
     }
 
-    auto removeFn = g_origRemoveVisualEffect ? g_origRemoveVisualEffect : g_fnRemoveVisualEffect;
-    if (removeFn && it->second != TypeVisualEffects::None) {
-      g_inInternalEffectChange = true;
-      removeFn(playerVisuals, it->second);
-      g_inInternalEffectChange = false;
-    }
+    const TypeVisualEffects applied = it->second;
     g_appliedXray.erase(it);
+
+    auto removeFn = g_origRemoveVisualEffect ? g_origRemoveVisualEffect : g_fnRemoveVisualEffect;
+    if (removeFn && applied != TypeVisualEffects::None && EspShared::IsValidUnityObject(playerVisuals)) {
+      InternalEffectGuard guard{};
+      removeFn(playerVisuals, applied);
+    }
   }
 
   static void HookedRemoveVisualEffect(void* self, TypeVisualEffects effect)
   {
+    HookCallGuard hookGuard{};
     if (g_origRemoveVisualEffect) {
       g_origRemoveVisualEffect(self, effect);
     }
 
     if (
-      g_inInternalEffectChange || !g_enabled || !self || !g_fnApplyVisualEffect || !g_origRemoveVisualEffect
-      || effect != TypeVisualEffects::Invincibility
+      g_shuttingDown.load(std::memory_order_acquire) || g_internalEffectDepth > 0
+      || !std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed) || !EspShared::IsValidUnityObject(self)
+      || !g_fnApplyVisualEffect || !g_origRemoveVisualEffect || effect != TypeVisualEffects::Invincibility
     ) {
       return;
     }
@@ -97,11 +121,13 @@ namespace Visual::BodyEsp
       return;
     }
 
+    // Copy before calling into game code in case re-entrant hooks mutate g_appliedXray
+    const TypeVisualEffects applied = it->second;
+
     // Only re-apply X-Ray when spawn Invincibility ends (never during death/kill-cam teardown)
-    g_inInternalEffectChange = true;
-    g_origRemoveVisualEffect(self, it->second);
-    g_fnApplyVisualEffect(self, it->second);
-    g_inInternalEffectChange = false;
+    InternalEffectGuard     effectGuard{};
+    g_origRemoveVisualEffect(self, applied);
+    g_fnApplyVisualEffect(self, applied);
   }
 
   void RegisterSettings()
@@ -112,10 +138,11 @@ namespace Visual::BodyEsp
 
   bool Init()
   {
+    g_shuttingDown.store(false, std::memory_order_release);
     constexpr const char* kPlayerNs = "Psa.Core.Modules.Player.Components.Implementation";
 
     auto                  applyRes  = Resolver::ResolveMethod({
-      .name       = "PlayerVisuals::ApplyVisualEffect",
+      .name       = PG2_DEBUG_STR("PlayerVisuals::ApplyVisualEffect"),
       .aobPattern = signatures::kPlayerVisuals_ApplyVisualEffect,
       .namespaze  = kPlayerNs,
       .className  = "PlayerVisuals",
@@ -125,7 +152,7 @@ namespace Visual::BodyEsp
     });
 
     auto                  removeRes = Resolver::ResolveMethod({
-      .name       = "PlayerVisuals::RemoveVisualEffect",
+      .name       = PG2_DEBUG_STR("PlayerVisuals::RemoveVisualEffect"),
       .namespaze  = kPlayerNs,
       .className  = "PlayerVisuals",
       .methodName = "RemoveVisualEffect",
@@ -154,11 +181,28 @@ namespace Visual::BodyEsp
 
   void Shutdown()
   {
-    g_enabled = false;
+    g_shuttingDown.store(true, std::memory_order_release);
+    std::atomic_ref<bool>(g_enabled).store(false, std::memory_order_relaxed);
+    for (int i = 0; i < 200 && g_inFlightHooks.load(std::memory_order_acquire) > 0; ++i) {
+      Sleep(1);
+    }
+
+    auto removeFn = g_origRemoveVisualEffect ? g_origRemoveVisualEffect : g_fnRemoveVisualEffect;
+    if (removeFn && !g_appliedXray.empty()) {
+      InternalEffectGuard guard{};
+      for (const auto& [key, applied] : g_appliedXray) {
+        auto* pv = reinterpret_cast<void*>(key);
+        if (applied != TypeVisualEffects::None && EspShared::IsValidUnityObject(pv)) {
+          removeFn(pv, applied);
+        }
+      }
+    }
     g_appliedXray.clear();
   }
 
-  bool IsEnabled() { return g_enabled; }
+  bool IsEnabled() { return std::atomic_ref<bool>(g_enabled).load(std::memory_order_relaxed); }
+
+  bool HasActiveEffects() { return !g_appliedXray.empty(); }
 
   void OnPlayerUpdate(void* playerVisuals, uintptr_t key, bool shouldShow, bool isEnemy)
   {
@@ -173,20 +217,22 @@ namespace Visual::BodyEsp
     }
 
     // XrayTutorialTarget (512) for enemies; XrayEquipmentTeammate (32) for teammates
-    TypeVisualEffects desired =
+    const TypeVisualEffects desired =
       isEnemy ? TypeVisualEffects::XrayTutorialTarget : TypeVisualEffects::XrayEquipmentTeammate;
     auto it = g_appliedXray.find(key);
     if (it != g_appliedXray.end() && it->second == desired) {
       return;
     }
 
-    g_inInternalEffectChange = true;
-    if (it != g_appliedXray.end()) {
-      removeFn(playerVisuals, it->second);
+    const TypeVisualEffects prev = (it != g_appliedXray.end()) ? it->second : TypeVisualEffects::None;
+    {
+      InternalEffectGuard guard{};
+      if (prev != TypeVisualEffects::None) {
+        removeFn(playerVisuals, prev);
+      }
+      g_fnApplyVisualEffect(playerVisuals, desired);
     }
-    g_fnApplyVisualEffect(playerVisuals, desired);
-    g_inInternalEffectChange = false;
-    g_appliedXray[key]       = desired;
+    g_appliedXray[key] = desired;
   }
 
   void OnPlayerPruned(uintptr_t key) { g_appliedXray.erase(key); }

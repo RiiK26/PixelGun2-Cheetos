@@ -15,7 +15,6 @@
 
 #pragma once
 
-#include <windows.h>
 #include <cstdint>
 #include <vector>
 
@@ -50,14 +49,36 @@ namespace Visual
       char      name[64]{};
     };
 
-    using SnapshotConsumerFn = bool (*)();
+    struct SnapshotRequest
+    {
+      bool active{false};
+      bool needHeadLos{false};
+      bool needBodyLos{false};
+    };
+
+    struct ScreenBox
+    {
+      float left{0.0f};
+      float top{0.0f};
+      float right{0.0f};
+      float bottom{0.0f};
+      float width{0.0f};
+      float height{0.0f};
+      float centerX{0.0f};
+    };
+
+    using SnapshotConsumerFn = SnapshotRequest (*)();
 
     bool IsValidUnityObject(const void* obj);
+    bool ViewportToScreen(float vx, float vy, float screenWidth, float screenHeight, float& outX, float& outY);
+    bool ComputeScreenBox(
+      const PlayerSnapshot& p, float screenWidth, float screenHeight, ScreenBox& out, float minHeight = 2.0f
+    );
     void RegisterSettings();
     bool Init();
     void Shutdown();
     void SetSnapshotConsumer(SnapshotConsumerFn consumer);
-    void GetFrameSnapshots(std::vector<PlayerSnapshot>& outSnapshots, uint64_t* outSeq = nullptr);
+    bool GetFrameSnapshots(std::vector<PlayerSnapshot>& outSnapshots, uint64_t* inOutSeq = nullptr);
   }  // namespace EspShared
 
   namespace BodyEsp
@@ -66,6 +87,7 @@ namespace Visual
     bool Init();
     void Shutdown();
     bool IsEnabled();
+    bool HasActiveEffects();
     void OnPlayerUpdate(void* playerVisuals, uintptr_t key, bool shouldShow, bool isEnemy);
     void OnPlayerPruned(uintptr_t key);
   }  // namespace BodyEsp

@@ -20,9 +20,15 @@
 namespace Logger
 {
 #ifdef ENABLE_DEBUG_LOG
+  #if defined(__GNUC__) || defined(__clang__)
+    #define PG2_PRINTF_FMT(fmtIdx, argIdx) __attribute__((format(printf, fmtIdx, argIdx)))
+  #else
+    #define PG2_PRINTF_FMT(fmtIdx, argIdx)
+  #endif
   void Init(HMODULE hModule);
-  void Log(const char* fmt, ...);
+  void Log(const char* fmt, ...) PG2_PRINTF_FMT(1, 2);
   void Shutdown();
+  #undef PG2_PRINTF_FMT
 #else
   inline void Init(HMODULE) { }
   inline void Log(const char*, ...) { }

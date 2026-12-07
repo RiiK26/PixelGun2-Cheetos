@@ -93,7 +93,7 @@ namespace IL2CPP
     return g_gameAssembly;
   }
 
-  void* FindClass(const char* assemblyName, const char* namespaze, const char* className)
+  static void* FindClass(const char* assemblyName, const char* namespaze, const char* className)
   {
     if (!g_initialized || !className || !*className)
       return nullptr;
