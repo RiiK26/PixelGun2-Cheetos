@@ -78,7 +78,14 @@ namespace Logger
     static char s_buf[1024];
     std::snprintf(
       s_buf, sizeof(s_buf),
-      "[CRASH] Exception 0x%08lX at %p (%s + 0x%llX) | RIP=%llX RSP=%llX RAX=%llX RCX=%llX RDX=%llX R8=%llX R9=%llX\n",
+      "[CRASH] Exception 0x%08lX at %p (%s + 0x%llX)\n"
+      "RIP=%llX\n"
+      "RSP=%llX\n"
+      "RAX=%llX\n"
+      "RCX=%llX\n"
+      "RDX=%llX\n"
+      "R8=%llX\n"
+      "R9=%llX\n",
       static_cast<unsigned long>(code), addr, s_modName, static_cast<unsigned long long>(rva),
       static_cast<unsigned long long>(ctx->Rip), static_cast<unsigned long long>(ctx->Rsp),
       static_cast<unsigned long long>(ctx->Rax), static_cast<unsigned long long>(ctx->Rcx),
