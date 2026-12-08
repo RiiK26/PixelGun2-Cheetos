@@ -68,7 +68,7 @@ add_library(minhook STATIC
   src/vendor/minhook/src/trampoline.c
   ${MINHOOK_HDE_SRC}
 )
-target_include_directories(minhook PUBLIC
+target_include_directories(minhook SYSTEM PUBLIC
   src/vendor/minhook/include
 )
 target_include_directories(minhook PRIVATE
@@ -85,7 +85,7 @@ add_library(imgui STATIC
   src/vendor/ImGui/backends/imgui_impl_dx12.cpp
   src/vendor/ImGui/backends/imgui_impl_win32.cpp
 )
-target_include_directories(imgui PUBLIC
+target_include_directories(imgui SYSTEM PUBLIC
   src/vendor/ImGui
   src/vendor/ImGui/backends
 )
