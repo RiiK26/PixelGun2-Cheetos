@@ -1,5 +1,9 @@
 name: "CodeQL Config"
 
+# Note: CodeQL ignores paths-ignore for compiled languages (C/C++).
+# Vendor exclusion for C/C++ is enforced in .github/workflows/codeql.yml
+# by pre-building minhook/imgui before codeql-action/init and filtering
+# src/vendor/** from the generated SARIF before upload-sarif.
 paths-ignore:
   - "src/vendor/**"
   - "**/src/vendor/**"

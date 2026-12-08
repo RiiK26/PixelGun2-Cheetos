@@ -42,6 +42,14 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get $APT_OPTS install -y --fix-missing $PKGS
           }
 
+      - name: Configure and pre-build vendor libraries
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=resources/cmake/mingw-toolchain.cmake \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_INJECTOR=ON
+          cmake --build build --target minhook imgui -j"$(nproc)"
+
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -51,49 +59,110 @@ jobs:
 
       - name: Build
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=resources/cmake/mingw-toolchain.cmake \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_INJECTOR=ON
           cmake --build build -j"$(nproc)"
 
       # Perform CodeQL analysis
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          category: "/language:${{matrix.language}}"
+          category: "/language:${{ matrix.language }}"
           output: results
+          upload: never
+
+      - name: Filter vendor findings from SARIF
+        run: |
+          python3 - <<'PY'
+          import glob, json
+
+          def resolve_uri(loc, artifacts):
+              phys = loc.get('physicalLocation', {})
+              art_loc = phys.get('artifactLocation', {})
+              uri = art_loc.get('uri', '')
+              if not uri:
+                  idx = art_loc.get('index')
+                  if isinstance(idx, int) and 0 <= idx < len(artifacts):
+                      uri = artifacts[idx].get('location', {}).get('uri', '')
+              return uri
+
+          def is_vendor_uri(uri):
+              norm = uri.replace('\\', '/')
+              if norm.startswith('file://'):
+                  norm = norm[len('file://'):]
+              while norm.startswith('./'):
+                  norm = norm[2:]
+              norm_lower = norm.lower()
+              return norm_lower.startswith('src/vendor/') or '/src/vendor/' in norm_lower
+
+          for sf in glob.glob('results/*.sarif'):
+              with open(sf, 'r', encoding='utf-8') as f:
+                  data = json.load(f)
+              kept_total = 0
+              filtered_total = 0
+              for run in data.get('runs', []):
+                  artifacts = run.get('artifacts', [])
+                  raw_results = run.get('results', [])
+                  kept = []
+                  for r in raw_results:
+                      locs = r.get('locations', [])
+                      if any(is_vendor_uri(resolve_uri(loc, artifacts)) for loc in locs):
+                          filtered_total += 1
+                          continue
+                      kept.append(r)
+                  run['results'] = kept
+                  kept_total += len(kept)
+              with open(sf, 'w', encoding='utf-8') as f:
+                  json.dump(data, f, indent=2)
+              print(f'[+] {sf}: filtered {filtered_total} vendor finding(s), kept {kept_total} finding(s).')
+          PY
+
+      - name: Upload filtered SARIF
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results
+          category: "/language:${{ matrix.language }}"
 
       - name: Render CodeQL Findings in Summary
         if: always()
         run: |
-          python3 -c "
-          import json, glob, os
+          python3 - <<'PY'
+          import glob, json, os
+
+          def resolve_uri(loc, artifacts):
+              phys = loc.get('physicalLocation', {})
+              art_loc = phys.get('artifactLocation', {})
+              uri = art_loc.get('uri', '')
+              if not uri:
+                  idx = art_loc.get('index')
+                  if isinstance(idx, int) and 0 <= idx < len(artifacts):
+                      uri = artifacts[idx].get('location', {}).get('uri', '')
+              return uri
+
+          def is_vendor_uri(uri):
+              norm = uri.replace('\\', '/')
+              if norm.startswith('file://'):
+                  norm = norm[len('file://'):]
+              while norm.startswith('./'):
+                  norm = norm[2:]
+              norm_lower = norm.lower()
+              return norm_lower.startswith('src/vendor/') or '/src/vendor/' in norm_lower
 
           sarif_files = glob.glob('results/*.sarif')
           if not sarif_files:
               print('[+] No SARIF files found.')
-              exit(0)
+              raise SystemExit(0)
 
-          summary_lines = []
-          summary_lines.append('### CodeQL Analysis Report\n')
+          summary_lines = ['### CodeQL Analysis Report\n']
 
-          total_issues = 0
           for sf in sarif_files:
-              with open(sf) as f:
+              with open(sf, 'r', encoding='utf-8') as f:
                   data = json.load(f)
               for run in data.get('runs', []):
+                  artifacts = run.get('artifacts', [])
                   raw_results = run.get('results', [])
-                  results = []
-                  for r in raw_results:
-                      locs = r.get('locations', [])
-                      uri = ''
-                      if locs:
-                          uri = locs[0].get('physicalLocation', {}).get('artifactLocation', {}).get('uri', '')
-                      if uri.startswith('src/vendor/') or '/src/vendor/' in uri:
-                          continue
-                      results.append(r)
-                  total_issues += len(results)
+                  results = [
+                      r for r in raw_results
+                      if not any(is_vendor_uri(resolve_uri(loc, artifacts)) for loc in r.get('locations', []))
+                  ]
                   if not results:
                       summary_lines.append('✅ **0 security vulnerabilities or code defects detected.**')
                   else:
@@ -108,16 +177,16 @@ jobs:
                           loc_str = 'N/A'
                           if locs:
                               phys = locs[0].get('physicalLocation', {})
-                              uri = phys.get('artifactLocation', {}).get('uri', '')
+                              uri = resolve_uri(locs[0], artifacts)
                               line = phys.get('region', {}).get('startLine', 0)
                               loc_str = f'{uri}:{line}'
-                          summary_lines.append(f'| {level} | \`{rule_id}\` | {msg} | \`{loc_str}\` |')
+                          summary_lines.append(f'| {level} | `{rule_id}` | {msg} | `{loc_str}` |')
 
           summary_text = '\n'.join(summary_lines)
           print(summary_text)
 
           step_summary = os.environ.get('GITHUB_STEP_SUMMARY')
           if step_summary:
-              with open(step_summary, 'a') as f:
+              with open(step_summary, 'a', encoding='utf-8') as f:
                   f.write(summary_text + '\n\n')
-          "
+          PY
