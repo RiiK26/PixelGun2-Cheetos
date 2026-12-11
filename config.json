@@ -1,8 +1,8 @@
 {
 	"project": "PG2-Cheetos",
-	"version": "0109.0.11593",
-	"steam-build-id": "26948004",
-	"assembly_sha256": "bf35ffef1e7593a069707e3a34d34af79176580e103dbc8cfee3e6f394325544",
+	"version": "0110.0.11819",
+	"steam-build-id": "27210417",
+	"assembly_sha256": "14793156f509e91664afbe17dd171b94673fb1f4ab523ac49278daf790773081",
 	"signatures_summary": {
 		"total": 11,
 		"ok": 11,
@@ -12,57 +12,57 @@
 	},
 	"signatures": {
 		"kPlayerVisuals_Present": {
-			"rva": "0x1223510",
+			"rva": "0x128BB40",
 			"pattern": "48 89 5C 24 10 48 89 4C 24 08 56 57 41 56 48 81 EC E0 00 00 00 0F 29 B4 24 D0 00 00 00 48 8B F9 80 3D ? ? ? ? 00 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6",
 			"status": "ok"
 		},
 		"kPlayerVisuals_GetIsFpsCharacter": {
-			"rva": "0x122B350",
+			"rva": "0x12939A0",
 			"pattern": "0F B6 81 B8 01 00 00 C3",
 			"status": "ok"
 		},
 		"kPlayerVisuals_GetPlayerTeamRelation": {
-			"rva": "0x122B400",
+			"rva": "0x1293A50",
 			"pattern": "48 89 5C 24 08 57 48 83 EC 20 80 3D ? ? ? ? 00 48 8B D9 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 48 8B BB 20 01 00 00 33 D2 48 8B CB E8 ? ? ? ? 33 D2 8B C8 E8 ? ? ? ? 8B D8 48 85 FF 0F 84 ? ? ? ? 4C 8B 17 33 C9 4C 8B 0D ? ? ? ? 41 0F B7 92 2E 01 00 00 66 3B CA 73 ? 4D 8B 82 B0 00 00 00 66 90 0F B7 C1 48 03 C0 4D 39 0C C0 74 ? 66 FF C1 66 3B CA 72 ? 41 B8 07 00",
 			"status": "ok"
 		},
 		"kPlayerVisuals_ApplyVisualEffect": {
-			"rva": "0x121E8B0",
+			"rva": "0x1286EB0",
 			"pattern": "48 89 5C 24 08 57 48 83 EC 30 48 8B D9 8B FA 48 8B 89",
 			"status": "ok"
 		},
 		"kPlayerVisualLatePresent_LatePresent": {
-			"rva": "0x121CFC0",
+			"rva": "0x12855C0",
 			"pattern": "48 89 5C 24 18 48 89 74 24 20 57 41 55 41 56 48",
 			"status": "ok"
 		},
 		"kMatchPresentation_TryGetGameModePlayerData": {
-			"rva": "0x10335A0",
+			"rva": "0x1086160",
 			"pattern": "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 80 3D ? ? ? ? 00 49 8B F0 8B DA 48 8B F9 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 48 8B 7F 10 48 85 FF 0F 84 ? ? ? ? 4C 8B 17 33 C9 4C 8B 0D ? ? ? ? 41 0F B7 92 2E 01 00 00 66 3B CA 73 ? 4D 8B 82 B0 00 00 00 0F B7 C1 48 03 C0 4D 39 0C C0 74 ? 66 FF C1 66 3B CA 72 ? 41 B8 04 00",
 			"status": "ok"
 		},
 		"kPlayerStanding_GetName": {
-			"rva": "0x105A350",
+			"rva": "0x10AD0A0",
 			"pattern": "48 83 EC 38 48 8B 41 30 48 83 C4 38 C3",
 			"status": "ok"
 		},
 		"kHealthState_GetPercentage": {
-			"rva": "0x1310F10",
-			"pattern": "40 53 48 83 EC 20 8B 59 04 33 D2 E8",
+			"rva": "0x1367900",
+			"pattern": "40 53 48 83 EC 20 33 D2 48 8B D9 E8 ? ? ? ? 85 C0 75 ? 0F 57",
 			"status": "ok"
 		},
 		"kCamera_GetAllCameras": {
-			"rva": "0x92194B0",
+			"rva": "0x92C5090",
 			"pattern": "40 53 48 83 EC 20 80 3D ? ? ? ? 00 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 48 8B 05 ? ? ? ? 48 85 C0",
 			"status": "ok"
 		},
 		"kPhysics_Linecast": {
-			"rva": "0x93B4C30",
+			"rva": "0x9460B00",
 			"pattern": "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 70 80 3D ? ? ? ? 00 41 8B F1 0F 29 74 24 60 49",
 			"status": "ok"
 		},
 		"kRaycastHit_GetCollider": {
-			"rva": "0x93B8F60",
+			"rva": "0x9464E30",
 			"pattern": "40 53 48 83 EC 20 80 3D ? ? ? ? 00 48 8B D9 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 48 8B 0D ? ? ? ? 8B 5B 28 83",
 			"status": "ok"
 		}
