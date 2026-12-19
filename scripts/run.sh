@@ -54,13 +54,8 @@ success() { echo -e "  ${GREEN}[+]${NC} $*"; }
 warn()    { echo -e "  ${YELLOW}[!]${NC} $*"; }
 error()   { echo -e "  ${RED}[!]${NC} $*" >&2; }
 
-# --- Locate Steam game directory ---
-find_game_dir() {
-    if [ -n "${PG2_GAME_DIR:-}" ] && [ -d "$PG2_GAME_DIR" ]; then
-        echo "$PG2_GAME_DIR"
-        return 0
-    fi
-    local app_id="$STEAM_APP_ID"
+# --- List Steam library roots (including libraryfolders.vdf) ---
+list_steam_libraries() {
     local steam_roots=(
         "$HOME/.local/share/Steam"
         "$HOME/.steam/steam"
@@ -68,25 +63,34 @@ find_game_dir() {
         "$HOME/Library/Application Support/Steam"
     )
 
-    local libraries=()
+    local root vdf lib_path
     for root in "${steam_roots[@]}"; do
         if [ -d "$root" ]; then
-            libraries+=("$root")
-            local vdf="$root/steamapps/libraryfolders.vdf"
+            echo "$root"
+            vdf="$root/steamapps/libraryfolders.vdf"
             if [ -f "$vdf" ]; then
                 while IFS= read -r lib_path; do
                     if [ -n "$lib_path" ] && [ -d "$lib_path" ]; then
-                        libraries+=("$lib_path")
+                        echo "$lib_path"
                     fi
                 done < <(grep -o '"path"[[:space:]]*"[^"]*"' "$vdf" | sed -E 's/.*"path"[[:space:]]*"([^"]*)".*/\1/' | sed 's|\\\\|/|g' || true)
             fi
         fi
     done
+}
 
-    for lib in "${libraries[@]}"; do
-        local manifest="$lib/steamapps/appmanifest_${app_id}.acf"
+# --- Locate Steam game directory ---
+find_game_dir() {
+    if [ -n "${PG2_GAME_DIR:-}" ] && [ -d "$PG2_GAME_DIR" ]; then
+        echo "$PG2_GAME_DIR"
+        return 0
+    fi
+    local app_id="$STEAM_APP_ID"
+    local lib manifest install_dir
+
+    while IFS= read -r lib; do
+        manifest="$lib/steamapps/appmanifest_${app_id}.acf"
         if [ -f "$manifest" ]; then
-            local install_dir
             install_dir=$(grep -o '"installdir"[[:space:]]*"[^"]*"' "$manifest" | sed -E 's/.*"installdir"[[:space:]]*"([^"]*)".*/\1/' || true)
             if [ -n "$install_dir" ] && [ -d "$lib/steamapps/common/$install_dir" ]; then
                 echo "$lib/steamapps/common/$install_dir"
@@ -97,6 +101,58 @@ find_game_dir() {
         if [ -d "$lib/steamapps/common/Pixel Gun 2" ]; then
             echo "$lib/steamapps/common/Pixel Gun 2"
             return 0
+        fi
+    done < <(list_steam_libraries)
+
+    return 1
+}
+
+# --- Detect active Proton name from compatdata config_info ---
+# Works around newer Steam builds replacing appcache/appinfo.vdf with sharded
+# appcache/appinfo/appinfo_*.vdf files, which breaks protontricks' auto-lookup.
+detect_proton_version() {
+    if [ -n "${PROTON_VERSION:-}" ]; then
+        echo "$PROTON_VERSION"
+        return 0
+    fi
+
+    local config_info="" game_dir lib candidate
+    if game_dir=$(find_game_dir); then
+        candidate="$(dirname "$(dirname "$game_dir")")/compatdata/${STEAM_APP_ID}/config_info"
+        [ -f "$candidate" ] && config_info="$candidate"
+    fi
+
+    if [ -z "$config_info" ]; then
+        while IFS= read -r lib; do
+            candidate="$lib/steamapps/compatdata/${STEAM_APP_ID}/config_info"
+            if [ -f "$candidate" ]; then
+                config_info="$candidate"
+                break
+            fi
+        done < <(list_steam_libraries)
+    fi
+
+    [ -n "$config_info" ] || return 1
+
+    # Line 2 points to "<steamapps>/common/<installdir>/files/share/fonts/"
+    local fonts_path proton_root install_dir proton_steamapps acf acf_installdir acf_name
+    fonts_path=$(sed -n '2p' "$config_info")
+    fonts_path="${fonts_path%/}"
+    [[ "$fonts_path" == */files/share/fonts ]] || return 1
+
+    proton_root="${fonts_path%/files/share/fonts}"
+    install_dir="$(basename "$proton_root")"
+    proton_steamapps="$(dirname "$(dirname "$proton_root")")"
+
+    for acf in "$proton_steamapps"/appmanifest_*.acf; do
+        [ -f "$acf" ] || continue
+        acf_installdir=$(grep -o '"installdir"[[:space:]]*"[^"]*"' "$acf" | head -n 1 | sed -E 's/.*"installdir"[[:space:]]*"([^"]*)".*/\1/' || true)
+        if [ "$acf_installdir" = "$install_dir" ]; then
+            acf_name=$(grep -o '"name"[[:space:]]*"[^"]*"' "$acf" | head -n 1 | sed -E 's/.*"name"[[:space:]]*"([^"]*)".*/\1/' || true)
+            if [ -n "$acf_name" ]; then
+                echo "$acf_name"
+                return 0
+            fi
         fi
     done
 
@@ -186,6 +242,17 @@ launch_wine() {
     sleep 3
 
     info "Launching $INJECTOR_NAME via Protontricks..."
+
+    # Set PROTON_VERSION when detectable to bypass protontricks' appcache/appinfo.vdf lookup
+    local proton_version=""
+    if proton_version=$(detect_proton_version); then
+        info "Detected Proton version: $proton_version"
+        if [ "${PROTON_CMD[0]}" = "flatpak" ]; then
+            PROTON_CMD=(flatpak run "--env=PROTON_VERSION=$proton_version" com.github.Matoking.protontricks)
+        else
+            PROTON_CMD=(env "PROTON_VERSION=$proton_version" "${PROTON_CMD[@]}")
+        fi
+    fi
 
     # Execute with Protontricks (--no-wait prevents interactive prompts or exit delays)
     "${PROTON_CMD[@]}" -c "wine \"./$INJECTOR_NAME\" --no-wait --timeout 60" "$APP_ID"

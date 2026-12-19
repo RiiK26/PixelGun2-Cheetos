@@ -55,41 +55,41 @@ namespace offsets
 namespace RVA
 {
   // Visual / Player
-  inline constexpr uintptr_t kPlayerVisuals_Present                      = 0x128BB40;
-  inline constexpr uintptr_t kPlayerVisuals_GetIsFpsCharacter            = 0x12939A0;
-  inline constexpr uintptr_t kPlayerVisuals_GetPlayerTeamRelation        = 0x1293A50;
-  inline constexpr uintptr_t kPlayerVisuals_ApplyVisualEffect            = 0x1286EB0;
-  inline constexpr uintptr_t kPlayerVisuals_RemoveVisualEffect           = 0x128D100;
-  inline constexpr uintptr_t kPlayerVisualLatePresent_LatePresent        = 0x12855C0;
+  inline constexpr uintptr_t kPlayerVisuals_Present                      = 0x12D2770;
+  inline constexpr uintptr_t kPlayerVisuals_GetIsFpsCharacter            = 0x12DA580;
+  inline constexpr uintptr_t kPlayerVisuals_GetPlayerTeamRelation        = 0x12DA630;
+  inline constexpr uintptr_t kPlayerVisuals_ApplyVisualEffect            = 0x12CDA90;
+  inline constexpr uintptr_t kPlayerVisuals_SetVisualEffectState         = 0x12D6110;
+  inline constexpr uintptr_t kPlayerVisualLatePresent_LatePresent        = 0x12C35D0;
 
   // Health
-  inline constexpr uintptr_t kHealthComponent_GetState                   = 0x13627F0;
-  inline constexpr uintptr_t kHealthState_GetPercentage                  = 0x1367900;
+  inline constexpr uintptr_t kHealthComponent_GetState                   = 0x13B5E00;
+  inline constexpr uintptr_t kHealthState_GetPercentage                  = 0x13BAF10;
 
   // ECS / GameMode
-  inline constexpr uintptr_t kEcsComponentBeh_GetId                      = 0x1478430;
-  inline constexpr uintptr_t kMatchPresentation_TryGetGameModePlayerData = 0x1086160;
-  inline constexpr uintptr_t kPlayerStanding_GetName                     = 0x10AD0A0;
+  inline constexpr uintptr_t kEcsComponentBeh_GetId                      = 0x14B3B70;
+  inline constexpr uintptr_t kMatchPresentation_TryGetGameModePlayerData = 0x10C4EB0;
+  inline constexpr uintptr_t kPlayerStanding_GetName                     = 0x10EBDF0;
 
   // UnityEngine
-  inline constexpr uintptr_t kCamera_GetMain                             = 0x92C6A20;
-  inline constexpr uintptr_t kCamera_GetAllCameras                       = 0x92C5090;
-  inline constexpr uintptr_t kCamera_GetOrthographic                     = 0x92C6DF0;
-  inline constexpr uintptr_t kCamera_GetDepth                            = 0x92C6100;
-  inline constexpr uintptr_t kCamera_WorldToViewportPoint                = 0x92C4D50;
-  inline constexpr uintptr_t kComponent_GetTransform                     = 0x9367FC0;
-  inline constexpr uintptr_t kTransform_GetPosition                      = 0x93BD020;
-  inline constexpr uintptr_t kTransform_GetRoot                          = 0x93B7490;
-  inline constexpr uintptr_t kPhysics_Linecast                           = 0x9460B00;
-  inline constexpr uintptr_t kRaycastHit_GetCollider                     = 0x9464E30;
+  inline constexpr uintptr_t kCamera_GetMain                             = 0x93E2620;
+  inline constexpr uintptr_t kCamera_GetAllCameras                       = 0x93E0C90;
+  inline constexpr uintptr_t kCamera_GetOrthographic                     = 0x93E29F0;
+  inline constexpr uintptr_t kCamera_GetDepth                            = 0x93E1D00;
+  inline constexpr uintptr_t kCamera_WorldToViewportPoint                = 0x93E0950;
+  inline constexpr uintptr_t kComponent_GetTransform                     = 0x9483BC0;
+  inline constexpr uintptr_t kTransform_GetPosition                      = 0x94D8C20;
+  inline constexpr uintptr_t kTransform_GetRoot                          = 0x94D3090;
+  inline constexpr uintptr_t kPhysics_Linecast                           = 0x957C700;
+  inline constexpr uintptr_t kRaycastHit_GetCollider                     = 0x9580A30;
 }  // namespace RVA
 
 namespace signatures
 {
   // Tier 1 AOB byte patterns (verified unique in release GameAssembly.dll build 26948004)
   inline constexpr const char* kPlayerVisuals_Present =
-    "48 89 5C 24 10 48 89 4C 24 08 56 57 41 56 48 81 EC E0 00 00 00 0F 29 B4 24 D0 00 00 00 48 8B F9 80 3D ? ? ? ? 00 "
-    "75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6";
+    "48 89 5C 24 10 48 89 4C 24 08 56 57 41 54 41 56 41 57 48 81 EC E0 00 00 00 0F 29 B4 24 D0 00 00 00 48 8B F9 80 3D "
+    "? ? ? ? 00 75";
   inline constexpr const char* kPlayerVisuals_GetIsFpsCharacter = "0F B6 81 B8 01 00 00 C3";
   inline constexpr const char* kPlayerVisuals_GetPlayerTeamRelation =
     "48 89 5C 24 08 57 48 83 EC 20 80 3D ? ? ? ? 00 48 8B D9 75 ? 48 8D 0D ? ? ? ? E8 ? ? ? ? C6 05 ? ? ? ? 01 48 8B "
@@ -98,6 +98,8 @@ namespace signatures
     "? 66 FF C1 66 3B CA 72 ? 41 B8 07 00";
   inline constexpr const char* kPlayerVisuals_ApplyVisualEffect =
     "48 89 5C 24 08 57 48 83 EC 30 48 8B D9 8B FA 48 8B 89";
+  inline constexpr const char* kPlayerVisuals_SetVisualEffectState =
+    "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 20 55 41 56 41 57 48 8D 6C 24 C1 48 81 EC B0 00";
   inline constexpr const char* kPlayerVisualLatePresent_LatePresent = "48 89 5C 24 18 48 89 74 24 20 57 41 55 41 56 48";
   inline constexpr const char* kMatchPresentation_TryGetGameModePlayerData =
     "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 80 3D ? ? ? ? 00 49 8B F0 8B DA 48 8B F9 75 ? 48 8D 0D ? ? ? ? E8 ? "

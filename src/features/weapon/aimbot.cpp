@@ -15,7 +15,6 @@
 
 #include "weapon.hpp"
 
-#include "../../ui/menu.h"
 #include "../../utils/settings_registry.h"
 #include "../visual/visual.hpp"
 
@@ -291,7 +290,7 @@ namespace Weapon::Aimbot
       drawList->AddCircle(center, fov, IM_COL32(255, 255, 255, 190), 64, 1.25f);
     }
 
-    if (!IsEnabled() || Menu::IsOpen() || !IsGameWindowForeground()) {
+    if (!IsEnabled() || !IsGameWindowForeground()) {
       g_lastSnapshotSeq = 0;
       ResetTrackingState();
       return;

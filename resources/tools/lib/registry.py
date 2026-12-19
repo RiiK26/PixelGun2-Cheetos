@@ -69,11 +69,11 @@ TRACKED_METHODS: Dict[str, Tuple[str, str, str, int, Optional[str]]] = {
         1,
         None,
     ),
-    "kPlayerVisuals_RemoveVisualEffect": (
+    "kPlayerVisuals_SetVisualEffectState": (
         "Psa.Core.Modules.Player.Components.Implementation",
         "PlayerVisuals",
-        "RemoveVisualEffect",
-        1,
+        "SetVisualEffectState",
+        3,
         None,
     ),
     "kPlayerVisualLatePresent_LatePresent": (
