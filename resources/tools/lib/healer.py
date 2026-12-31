@@ -85,7 +85,7 @@ def _run_dumper(dumper_cmd: str, game_dir: Path, dump_dir: Path) -> bool:
 
 
 def _run_build(root: Path, debug: bool, with_injector: bool) -> int:
-    build_script = root / "scriptsbuild"
+    build_script = root / "scripts" / "build"
     if not build_script.is_file():
         err(f"Build script not found: {build_script}")
         return 1
