@@ -15,8 +15,8 @@ Only `Release` and `Debug` configurations are supported:
 
 ```bash
 # Linux / macOS
-./scriptsbuild debug --injector     # Debug DLL (ENABLE_DEBUG_LOG) + Injector
-./scriptsbuild release --injector   # Release DLL (logging stripped) + Injector
+./scripts/build debug --injector     # Debug DLL (ENABLE_DEBUG_LOG) + Injector
+./scripts/build release --injector   # Release DLL (logging stripped) + Injector
 ```
 
 ```powershell
