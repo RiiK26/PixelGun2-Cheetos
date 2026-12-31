@@ -21,8 +21,8 @@ Only `Release` and `Debug` build types are supported (choose one; you cannot bui
 
 - **Wrapper build script:**
   ```bash
-  ./scriptsbuild release             # Release DLL without injector
-  ./scriptsbuild debug --injector    # Debug DLL (ENABLE_DEBUG_LOG) + Injector
+  ./scripts/build release             # Release DLL without injector
+  ./scripts/build debug --injector    # Debug DLL (ENABLE_DEBUG_LOG) + Injector
   ```
 - **Direct CMake (Release default, logging stripped):**
   ```bash
