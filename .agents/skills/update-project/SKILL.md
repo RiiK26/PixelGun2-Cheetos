@@ -36,7 +36,7 @@ This automatically:
 1. Updates `config.json` (`version` numeric-only without `v`, `steam-build-id`, `assembly_sha256`, `signatures_summary`, `signatures`).
 2. Regenerates any `[BROKEN]` Tier 1 AOBs from `dump.cs` + `GameAssembly.dll` via `resources/tools/aob_gen.py` (verified unique across all `IMAGE_SCN_MEM_EXECUTE` PE sections: `.text`, `il2cpp`).
 3. Patches all shifted `RVA::k*`, `offsets::k*`, and healed `signatures::k*` in `src/utils/offsets.h`, and safely appends newly added enum members when no existing values conflict.
-4. Rebuilds `PG2-Cheetos.dll` and `PG2-Cheetos_Injector.exe` via `./scriptsbuild release --injector` (`CMakeLists.txt` auto-reconfigures on `config.json` changes via `CMAKE_CONFIGURE_DEPENDS`).
+4. Rebuilds `PG2-Cheetos.dll` and `PG2-Cheetos_Injector.exe` via `./scripts/build release --injector` (`CMakeLists.txt` auto-reconfigures on `config.json` changes via `CMAKE_CONFIGURE_DEPENDS`).
 
 ### 3. Handle Major Refactors (If `doctor` Reports Missing Symbols or Enum Drift)
 When a patch renames a C# class/namespace/field/method or alters enum values:
@@ -57,7 +57,7 @@ When a patch renames a C# class/namespace/field/method or alters enum values:
 ### 4. Final Verification
 - Confirm both `Release` and `Debug` builds compile cleanly if C++ code changed:
   ```bash
-  ./scriptsbuild debug --injector
-  ./scriptsbuild release --injector
+  ./scripts/build debug --injector
+  ./scripts/build release --injector
   ```
 - Confirm `config.json` `"version"` is numeric-only (no leading `v`) and `git diff` contains no hardcoded local host paths.
