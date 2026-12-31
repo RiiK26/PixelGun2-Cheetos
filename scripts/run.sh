@@ -177,7 +177,7 @@ check_build() {
     if [ ! -f "$BIN_DIR/$DLL_NAME" ]; then
         error "$DLL_NAME not found."
         if [[ "$BIN_DIR" == *"build/bin"* ]]; then
-            echo "    Run build first: ./scriptsbuild release --injector"
+            echo "    Run build first: ./scripts/build release --injector"
         fi
         exit 1
     fi
@@ -185,7 +185,7 @@ check_build() {
     if [ ! -f "$BIN_DIR/$INJECTOR_NAME" ]; then
         error "$INJECTOR_NAME not found."
         if [[ "$BIN_DIR" == *"build/bin"* ]]; then
-            echo "    Run build first: ./scriptsbuild release --injector"
+            echo "    Run build first: ./scripts/build release --injector"
         fi
         exit 1
     fi
